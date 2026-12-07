@@ -4,10 +4,10 @@ SHELL := /bin/bash
 
 CC = clang
 OBJCOPY = /usr/bin/llvm-objcopy
-CFLAGS = -std=c11 -O2 -g3 -Wall -Wextra -Werror --target=riscv64-unknown-elf -march=rv64gc -fuse-ld=lld -fno-stack-protector -mcmodel=medany -ffreestanding -nostdlib
+CFLAGS = -std=c11 -O2 -g3 -Wall -Wextra -Werror -Ilibc --target=riscv64-unknown-elf -march=rv64gc -fuse-ld=lld -fno-stack-protector -mcmodel=medany -ffreestanding -nostdlib
 
-KERNEL_SRCS = kernel.c common.c
-KERNEL_HDRS = kernel.h common.h
+KERNEL_SRCS = kernel/kernel.c libc/common.c
+KERNEL_HDRS = kernel/kernel.h libc/common.h
 KERNEL_ARCH = -march=rv64imac -mabi=lp64
 
 
@@ -27,8 +27,8 @@ SELFTEST_PASS = SELFTEST: ALL PASSED
 all: shell.elf kernel.elf
 
 # Build the shell
-shell.elf: shell.c user.c common.c
-	$(CC) $(CFLAGS) -Wl,-Tuser.ld -Wl,-Map=shell.map -o shell.elf shell.c user.c common.c
+shell.elf: user/shell.c user/user.c libc/common.c
+	$(CC) $(CFLAGS) -Wl,-Tuser/user.ld -Wl,-Map=shell.map -o shell.elf user/shell.c user/user.c libc/common.c
 	$(OBJCOPY) --set-section-flags .bss=alloc,contents -O binary shell.elf shell.bin
 	$(OBJCOPY) -I binary -O elf64-littleriscv shell.bin shell.bin.o
 
@@ -37,13 +37,13 @@ shell.bin.o: shell.elf ;
 
 # Build the kernel
 kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) shell.bin.o
-	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) shell.bin.o
+	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel/kernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) shell.bin.o
 
 
 # Build the test kernel: same sources plus selftest.c, with SELFTEST defined.
-kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) selftest.c selftest.h shell.bin.o
+kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h shell.bin.o
 	$(CC) $(CFLAGS) $(KERNEL_ARCH) -DSELFTEST -DSELFTEST_PASS_MSG='"$(SELFTEST_PASS)"' \
-		-Wl,-Tkernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) selftest.c shell.bin.o
+		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c shell.bin.o
 
 # Run the test kernel. Passes only if QEMU exits 0 *and* the pass line was
 # printed; a timeout (exit 124), a panic, or a silent shutdown all fail.
