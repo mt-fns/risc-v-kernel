@@ -1,0 +1,72 @@
+#pragma once
+#include "types.h"
+#include "common.h"
+
+struct process;
+struct trap_frame;
+
+// memory.c
+void kernel_init_mem(void);
+uint64_t knumfree(void);
+void *kalloc(void);
+void kfree(void *pa);
+
+// proc.c
+void yield(void);
+struct process *create_process(const void *image, size_t image_size);
+struct process *current_proc(void);
+void init_proc(void);
+
+// sbi.c
+void putchar(char ch);
+long getchar(void);
+__attribute__((noreturn)) void qemu_exit_pass(void);
+__attribute__((noreturn)) void qemu_exit_fail(uint32_t code);
+
+// syscall.c
+void handle_syscall(struct trap_frame *f);
+
+// trap.c
+void user_entry(void);
+uint64_t handle_trap(void);
+void init_kernel_trap(void);
+
+// vm.c
+uint64_t read_satp();
+uint64_t walk(pagetable_t pagetable, vaddr_t vaddr, int should_alloc);
+uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr);
+uint64_t map_page(pagetable_t pagetable, vaddr_t vaddr, paddr_t paddr, uint32_t flags);
+int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm);
+void kernel_enable_paging(void);
+
+// selftest.c
+__attribute__((noreturn)) void run_selftests(void);
+
+// The test kernel can't sit in a loop after a panic: fail the run right away.
+#ifdef SELFTEST
+#define PANIC_HALT() qemu_exit_fail(2)
+#else
+#define PANIC_HALT() while (1) {}
+#endif
+
+#define PANIC(fmt, ...)                                                        \
+    do {                                                                       \
+        printf("PANIC: %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__);  \
+        PANIC_HALT();                                                          \
+    } while (0)
+
+
+#define READ_CSR(reg)                                                          \
+    ({                                                                         \
+        unsigned long long __tmp;                                                   \
+        __asm__ __volatile__("csrr %0, " #reg : "=r"(__tmp));                  \
+        __tmp;                                                                 \
+    })
+
+#define WRITE_CSR(reg, value)                                                  \
+    do {                                                                       \
+        uint64_t __tmp = (value);                                              \
+        __asm__ __volatile__("csrw " #reg ", %0" ::"r"(__tmp));                \
+    } while (0)
+
+// 

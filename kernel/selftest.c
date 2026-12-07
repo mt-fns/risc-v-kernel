@@ -1,5 +1,6 @@
 #include "selftest.h"
 #include "kernel.h"
+#include "memlayout.h"
 
 paddr_t alloc_pages(uint32_t n);
 
@@ -7,8 +8,6 @@ paddr_t alloc_pages(uint32_t n);
 uint64_t walk(uint64_t *pagetable, vaddr_t vaddr, int should_alloc);
 uint64_t walkaddr(uint64_t *pagetable, vaddr_t vaddr);
 int map_pages(uint64_t *pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm);
-
-extern char __kernel_base[];
 
 const char *selftest_current = "(none)";
 
