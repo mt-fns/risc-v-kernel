@@ -1,0 +1,34 @@
+#include "common.h"
+#include "defs.h"
+#include "proc.h"
+
+void handle_syscall(struct trap_frame *f) {
+    switch (f->a7)
+    {
+    case SYS_PUTCHAR:
+        putchar(f->a0);
+        break;
+    case SYS_GETCHAR:
+        while (1) {
+            long ch = getchar();
+            if (ch >= 0) {
+                f->a0 = ch;
+                break;
+            }
+            // yield to another ready process while waiting for user input
+            yield();    
+        }
+        break;
+    case SYS_EXIT: {
+            struct process *running_process = current_proc();
+            printf("process %d exited\n", running_process->pid);
+            running_process->state = PROC_EXITED;
+            yield();
+            PANIC("unreachable");
+            break;
+        }
+    default:
+        PANIC("unexpected syscall number %x\n", f->a3);
+        break;
+    }
+}

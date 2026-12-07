@@ -1,0 +1,165 @@
+#include "vm.h"
+#include "memlayout.h"
+
+// kernel page table
+pagetable_t kernel_pagetable;
+
+uint64_t read_satp()
+{
+  uint64_t x;
+  __asm__ __volatile__("csrr %0, satp" : "=r"(x));
+  return x;
+}
+
+// Returns the address of the PTE that corresponds to vaddr
+// if this PTE has not yet been allocated & should_alloc is set, allocates a PTE for the vaddr
+// if should_alloc is not set and PTE has not been allocated, return 0
+uint64_t walk(pagetable_t pagetable, vaddr_t vaddr, int should_alloc) {
+    uint64_t vpn2 = vaddr >> 30; 
+    uint64_t *table2 = (uint64_t *) pagetable; 
+
+    // make first layer if it doesnt exit
+    if ((table2[vpn2] & PAGE_V) == 0) {
+        if (!should_alloc) return 0;
+        uint64_t pt_paddr = (uint64_t) kalloc();
+        if (!pt_paddr) {
+            return 0;
+        }
+
+        // allocate pte for second layer page table
+        table2[vpn2] = ((pt_paddr / PAGE_SIZE) << 10 | PAGE_V);
+    }
+
+    uint64_t vpn1 = ((vaddr << 34) >> 34) >> 21;
+    uint64_t *table1 = (uint64_t *) ((table2[vpn2] >> 10) * PAGE_SIZE);
+
+    if ((table1[vpn1] & PAGE_V) == 0) {
+        if (!should_alloc) return 0;
+        uint64_t pt_paddr = (uint64_t) kalloc();
+        if (!pt_paddr) {
+            return 0;
+        }
+
+        // allocate pte for third layer page table
+        table1[vpn1] = ((pt_paddr / PAGE_SIZE) << 10 | PAGE_V);
+    }
+
+    uint64_t vpn0 = ((vaddr << 43) >> 43) >> 12;
+    uint64_t *table0 = (uint64_t *) (uint64_t) ((table1[vpn1] >> 10) << 12);
+
+    return (uint64_t) &table0[vpn0];
+}
+
+// Look up paddr corresponding to vaddr in pagetable
+// Returns 0 if not mapped
+uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr) {
+    uint64_t pte_addr = walk(pagetable, vaddr, 0);
+    uint64_t pte = *((uint64_t *)pte_addr);
+
+
+    if (!pte_addr) {
+        return 0;
+    }
+    if ((pte & PAGE_V) == 0) {
+        return 0;
+    }
+    if ((pte & PAGE_V) == 0) {
+        return 0;
+    }
+
+    paddr_t pa = (((pte) >> 10) << 12);
+    return pa;
+}
+
+// Creates a first and second layer page table entry mapping vaddr to paddr with flags set in the pte.
+// note about the page table: we use a 2-layer page table following RISC-V's Sv39 paging mechanism.
+// each page table layer contains the same PTE format (refer to guide for format)
+// Returns the newly allocated pte addr on success, 0 on failure
+uint64_t map_page(pagetable_t pagetable, vaddr_t vaddr, paddr_t paddr, uint32_t flags) {
+    if (!is_aligned(vaddr, PAGE_SIZE)) {
+        PANIC("unaligned vaddr %x", vaddr);
+    }
+
+    if (!is_aligned(paddr, PAGE_SIZE)) {
+        PANIC("unaligned paddr %x", paddr);
+    }
+    
+    // allocate 3 layer page table
+    uint64_t *pte_addr = (uint64_t *) walk(pagetable, vaddr, 1);
+
+    // walk has failed allocating a PTE
+    if (!pte_addr) {
+        return 0;
+    }
+
+    *pte_addr = ((paddr >> 12) << 10) | flags | PAGE_V;
+    return (uint64_t) pte_addr;
+}
+
+// Allocates PTEs for a range of virtual addresses to a range of physical addresses
+// Returns 0 on success, -1 if a PTE could not be allocated
+int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm) {
+    if (!is_aligned(vaddr, PAGE_SIZE)) {
+        PANIC("unaligned vaddr %x", vaddr);
+    }
+
+    if (!is_aligned(paddr, PAGE_SIZE)) {
+        PANIC("unaligned paddr %x", paddr);
+    }
+
+    if (size == 0) {
+        PANIC("mappages: size");
+    }
+
+    vaddr_t curr_vaddr = vaddr;
+    vaddr_t last_vaddr = curr_vaddr + size;
+    paddr_t curr_paddr = paddr;
+
+    while (curr_vaddr < last_vaddr) {
+        if (!map_page(pagetable, curr_vaddr, curr_paddr, perm)) {
+            return -1;
+        }
+        curr_vaddr += PAGE_SIZE;
+        curr_paddr += PAGE_SIZE;   
+    }
+
+    return 0;
+}
+
+
+void kernel_enable_paging() {
+    kernel_pagetable = kalloc();
+    if (!kernel_pagetable) 
+        PANIC("kernel_enable_paging: unable to allocate kernel pt");
+
+    
+    paddr_t kernel_base = (paddr_t) __kernel_base;
+    paddr_t kernel_text_end = (paddr_t) __etext;
+    paddr_t kernel_phys_stop = (paddr_t) __free_ram_end;
+
+    // map kernel text executable and read-only
+    if (map_pages(kernel_pagetable, kernel_base, (uint64_t)(kernel_text_end - kernel_base), kernel_base, PAGE_R | PAGE_X) < 0)
+        PANIC("kernel_enable_paging: unable to map kernel pages");
+
+    // map rest of kernel pages
+    if (map_pages(kernel_pagetable, kernel_text_end, (uint64_t)(kernel_phys_stop - kernel_text_end), kernel_text_end, PAGE_R | PAGE_W) < 0)
+        PANIC("kernel_enable_paging: unable to map kernel pages");
+
+    // map trampoline page in kernel
+    if (map_pages(kernel_pagetable, TRAMPOLINE, PAGE_SIZE, (uint64_t)__trampoline, PAGE_R | PAGE_X) < 0) {
+        PANIC("kernel_enable_paging: unable to map kernel trampoline page");
+    }
+
+
+    // QEMU test device, used by qemu_exit_pass/qemu_exit_fail
+    if (map_pages(kernel_pagetable, QEMU_TEST_ADDR, PAGE_SIZE, QEMU_TEST_ADDR, PAGE_R | PAGE_W) < 0)
+        PANIC("kernel_enable_paging: unable to map qemu test device");
+
+    __asm__ __volatile__(
+        "sfence.vma\n"
+        "csrw satp, %[satp]\n"
+        "sfence.vma\n"
+        :
+        : [satp] "r" (SATP_SV39 | ((uint64_t)kernel_pagetable / PAGE_SIZE))
+    );
+}

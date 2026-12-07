@@ -6,10 +6,18 @@ CC = clang
 OBJCOPY = /usr/bin/llvm-objcopy
 CFLAGS = -std=c11 -O2 -g3 -Wall -Wextra -Werror -Ilibc --target=riscv64-unknown-elf -march=rv64gc -fuse-ld=lld -fno-stack-protector -mcmodel=medany -ffreestanding -nostdlib
 
-KERNEL_SRCS = kernel/kernel.c libc/common.c
-KERNEL_HDRS = kernel/kernel.h libc/common.h
+KERNEL_SRCS = \
+  kernel/main.c \
+  kernel/memory.c \
+  kernel/vm.c \
+  kernel/proc.c \
+  kernel/trap.c \
+  kernel/syscall.c \
+  kernel/sbi.c \
+  libc/common.c
+# every kernel header so editing any of them triggers a rebuild
+KERNEL_HDRS = $(wildcard kernel/*.h) libc/common.h
 KERNEL_ARCH = -march=rv64imac -mabi=lp64
-
 
 KERNEL ?= kernel.elf
 

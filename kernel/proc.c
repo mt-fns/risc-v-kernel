@@ -1,0 +1,197 @@
+#include "proc.h"
+
+
+// all processes
+struct process processes[PROCS_MAX];
+
+// used for yielding
+struct process *idle_process;
+struct process *running_process;
+
+struct process *proc_a;
+struct process *proc_b;
+
+__attribute__((naked)) void switch_context(uint64_t *prev_sp,
+                                           uint64_t *next_sp) {
+    __asm__ __volatile__(
+        "addi sp, sp, -13 * 8\n"    // reserve space for 13 4-byte registers on the stack
+        "sd ra,  0  * 8(sp)\n"
+        "sd s0,  1  * 8(sp)\n"
+        "sd s1,  2  * 8(sp)\n"
+        "sd s2,  3  * 8(sp)\n"
+        "sd s3,  4  * 8(sp)\n"
+        "sd s4,  5  * 8(sp)\n"
+        "sd s5,  6  * 8(sp)\n"
+        "sd s6,  7  * 8(sp)\n"
+        "sd s7,  8  * 8(sp)\n"
+        "sd s8,  9  * 8(sp)\n"
+        "sd s9,  10 * 8(sp)\n"
+        "sd s10, 11 * 8(sp)\n"
+        "sd s11, 12 * 8(sp)\n"
+
+        "sd sp, (a0)\n"         // save modified stack pointer to the previous process's stack pointer (in the process struct)
+        "ld sp, (a1)\n"         // switch actual stack pointer to next_sp here
+
+        "ld ra,  0  * 8(sp)\n"  // set ra to this process's entry function (the ret gets called later on)
+        "ld s0,  1  * 8(sp)\n"  
+        "ld s1,  2  * 8(sp)\n"
+        "ld s2,  3  * 8(sp)\n"
+        "ld s3,  4  * 8(sp)\n"
+        "ld s4,  5  * 8(sp)\n"
+        "ld s5,  6  * 8(sp)\n"
+        "ld s6,  7  * 8(sp)\n"
+        "ld s7,  8  * 8(sp)\n"
+        "ld s8,  9  * 8(sp)\n"
+        "ld s9,  10 * 8(sp)\n"
+        "ld s10, 11 * 8(sp)\n"
+        "ld s11, 12 * 8(sp)\n"
+        "addi sp, sp, 13 * 8\n"  // we've popped 13 4-byte registers from the stack
+        "ret\n"
+    );
+}
+
+void yield(void) {
+    struct process *runnable_process = idle_process;
+    int i;
+
+    for (i = 0; i < PROCS_MAX; i++) {
+        // note: pid 0 is the idle process which is not runnable
+        if (processes[i].state == PROC_RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
+            runnable_process = &processes[i];
+            break;
+        }
+    }
+
+    // no other process ready to be run
+    if (runnable_process == running_process) {
+        return;
+    }
+
+    /*
+        we set the sscractch register to the top of the next running process's stack.
+        this is a convention shared by the switch context code and the trap handler code
+        such that when a kernel trap occurs, we know to set sp to the top of the 
+        current running process's kernel stack (the sp of the interrupted code is not to be trusted)
+    */ 
+    // __asm__ __volatile__(
+    //     "sfence.vma\n"
+    //     "csrw satp, %[satp]\n"
+    //     "sfence.vma\n"
+    //     "csrw sscratch, %[sscratch]\n"
+    //     :
+    //     : [satp] "r" (SATP_SV39 | ((uint64_t)runnable_process->page_table / PAGE_SIZE)),
+    //       [sscratch] "r" ((uint64_t) &runnable_process->stack[sizeof(runnable_process->stack)])
+    // );
+
+    uint64_t *next_process_sp = &runnable_process->sp;
+    uint64_t *curr_process_sp = &running_process->sp;
+
+    running_process = runnable_process;
+    switch_context(curr_process_sp, next_process_sp);
+}
+
+
+
+// pc here points to the entry point of the process
+struct process *create_process(const void *image, size_t image_size) {
+    // Find an unused process control structure.
+    struct process *proc = NULL;
+    int i;
+    for (i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].state == PROC_UNUSED) {
+            proc = &processes[i];
+            break;
+        }
+    }
+
+    if (!proc)
+        PANIC("create process: no free process slots");
+
+    // Stack callee-saved registers. These register values will be restored in
+    // the first context switch in switch_context.
+    uint64_t *sp = (uint64_t *) &proc->stack[sizeof(proc->stack)];
+    *--sp = 0;                      // s11
+    *--sp = 0;                      // s10
+    *--sp = 0;                      // s9
+    *--sp = 0;                      // s8
+    *--sp = 0;                      // s7
+    *--sp = 0;                      // s6
+    *--sp = 0;                      // s5
+    *--sp = 0;                      // s4
+    *--sp = 0;                      // s3
+    *--sp = 0;                      // s2
+    *--sp = 0;                      // s1
+    *--sp = 0;                      // s0
+    *--sp = (uint64_t) user_entry;          // ra
+
+    uint64_t *page_table = (uint64_t *) kalloc();
+    if (!page_table)
+        PANIC("create process: no memory");
+
+    // map kernel pages
+
+    // paddr_t paddr = (paddr_t) __kernel_base;
+    // size_t size = ((uint64_t) __free_ram_end) - ((uint64_t) __kernel_base);
+    // printf("size: %x\n", size);
+    // if (map_pages(page_table, paddr, size, paddr, PAGE_R | PAGE_W | PAGE_X) < 0) {
+    //     PANIC("kernel map pages");
+    // }
+
+    // allocate trap frame & set kernel states
+    if ((proc->trapframe = (struct trap_frame *)kalloc()) == 0) {
+        PANIC("create process: allocating trap frame");
+    }
+
+    proc->trapframe->kernel_satp = read_satp();
+    // point to the top (base) of the kernel stack
+    proc->trapframe->kernel_sp = (uint64_t)&proc->stack[sizeof(proc->stack)];
+    proc->trapframe->kernel_trap = (uint64_t)handle_trap;
+
+    // map user pages
+    for (uint64_t off = 0; off < image_size; off += PAGE_SIZE) {
+        paddr_t page = (paddr_t) kalloc();
+        if (!page) 
+            PANIC("create process: no memory");
+        
+        // handle the case where the data to be copied is smaller than the
+        // page size
+        size_t remaining = image_size - off;
+        size_t copy_size = PAGE_SIZE <= remaining ? PAGE_SIZE : remaining;
+    
+        // Fill and map the page.
+        memcpy((void *) page, image + off, copy_size);
+        if (!map_page(page_table, USER_BASE + off, page,
+                      PAGE_U | PAGE_R | PAGE_W | PAGE_X)) {
+            PANIC("create process: user map pages");
+        }
+    }
+
+    // map trampoline page
+    if (map_pages(page_table, TRAMPOLINE, PAGE_SIZE, (uint64_t)__trampoline, PAGE_R | PAGE_X) < 0) {
+        PANIC("create process: allocating trampoline frame pt");
+    }
+
+    // map trap frame
+    if (map_pages(page_table, TRAPFRAME, PAGE_SIZE, (uint64_t)(proc->trapframe), PAGE_R | PAGE_W) < 0) {
+        PANIC("create process: allocating trap frame pt");
+    }
+
+    proc->pid = i + 1;
+    proc->state = PROC_RUNNABLE;
+    proc->sp = (uint64_t) sp;
+    proc->page_table = page_table;
+
+    return proc;
+}
+
+struct process *current_proc(void) {
+    return running_process;
+}
+
+// Initialises running_process to an idle process.
+// Called by kernel_main
+void init_proc() {
+    idle_process = create_process(NULL, 0);
+    idle_process->pid = 0;
+    running_process = idle_process;
+}
