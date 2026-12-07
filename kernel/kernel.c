@@ -1,5 +1,4 @@
 #include "kernel.h"
-#include "common.h"
 #ifdef SELFTEST
 #include "selftest.h"
 #endif
