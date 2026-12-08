@@ -1,12 +1,24 @@
 #include "trap.h"
+#include "defs.h"
 
 // forward declarations
 void kernel_return(uint64_t sp);
+void kernel_entry(void);
+
+// Sets up user traps to go to kernel_entry. 
+// Called by kernel_main on boot & right before switching back to user mode (in user_entry & handle_user_trap)
+void set_user_trap_entry() {
+    WRITE_CSR(stvec, TRAMPOLINE + ((uint64_t)kernel_entry - (uint64_t)__trampoline));
+}
 
 
-// switch to user mode (set status register + set return pc to the start of user application)
+// Goes to user mode for the very first time when a process is created (called by switch_context).
 void user_entry(void) {
-    // also make sure to switch to the right user page table
+
+    // set the trap handler to point to the user trap handler
+    set_user_trap_entry();
+
+    // switch to user mode (set status register + set return pc to the start of user application)
     __asm__ __volatile__(
         "csrw sepc, %[sepc]        \n"
         "csrw sstatus, %[sstatus]  \n"
@@ -15,6 +27,7 @@ void user_entry(void) {
         [sstatus] "r" (SSTATUS_SPIE)
     );
 
+    // also make sure to switch to the right user page table
     struct process *running_process = current_proc();
 
     uint64_t satp = SATP_SV39 | ((uint64_t)running_process->page_table / PAGE_SIZE);
@@ -29,8 +42,83 @@ void user_entry(void) {
     ((void (*)(uint64_t))kern_return)(satp);
 }
 
+// Handles traps that happen when we're already in kernel mode
+void handle_kernel_trap() {
+    uint64_t scause = READ_CSR(scause);
+    uint64_t stval = READ_CSR(stval);
+    uint64_t user_pc = READ_CSR(sepc);
 
-uint64_t handle_trap() {
+    #ifdef SELFTEST
+    if (selftest_expect_fault) {
+        selftest_expect_fault = 0;
+        selftest_fault_scause = scause;
+        WRITE_CSR(sepc, user_pc + 4);
+        return;
+    }
+    #endif
+
+    // TODO
+    PANIC("unexpected kernel trap scause=%x, stval=%x, sepc=%x\n", scause, stval, user_pc);
+}
+
+// Handles traps that happen when we're already in kernel mode.
+// Saves all registers on the current kernel stack.
+__attribute__((naked))
+__attribute__((aligned(4)))
+uint64_t prepare_kernel_trap() {
+    __asm__ __volatile__(
+        "addi sp, sp, -256\n"
+        "sd ra, 0(sp)\n"
+        "sd gp, 16(sp)\n"
+        "sd t0, 32(sp)\n"
+        "sd t1, 40(sp)\n"
+        "sd t2, 48(sp)\n"
+        "sd a0, 72(sp)\n"
+        "sd a1, 80(sp)\n"
+        "sd a2, 88(sp)\n"
+        "sd a3, 96(sp)\n"
+        "sd a4, 104(sp)\n"
+        "sd a5, 112(sp)\n"
+        "sd a6, 120(sp)\n"
+        "sd a7, 128(sp)\n"
+        "sd t3, 216(sp)\n"
+        "sd t4, 224(sp)\n"
+        "sd t5, 232(sp)\n"
+        "sd t6, 240(sp)\n"
+
+        "call handle_kernel_trap\n"
+
+        // restore registers
+        "ld ra, 0(sp)\n"
+        "ld gp, 16(sp)\n"
+        "ld t0, 32(sp)\n"
+        "ld t1, 40(sp)\n"
+        "ld t2, 48(sp)\n"
+        "ld a0, 72(sp)\n"
+        "ld a1, 80(sp)\n"
+        "ld a2, 88(sp)\n"
+        "ld a3, 96(sp)\n"
+        "ld a4, 104(sp)\n"
+        "ld a5, 112(sp)\n"
+        "ld a6, 120(sp)\n"
+        "ld a7, 128(sp)\n"
+        "ld t3, 216(sp)\n"
+        "ld t4, 224(sp)\n"
+        "ld t5, 232(sp)\n"
+        "ld t6, 240(sp)\n"
+
+        "addi sp, sp, 256\n"
+
+        // return to whatever we were doing in the kernel
+        "sret\n"
+    );
+}
+
+// Handles user traps into the kernel.
+uint64_t handle_user_trap() {
+    // since we're now in the kernel, set the trap handler to the kernel's trap handler
+    WRITE_CSR(stvec, (uint64_t)prepare_kernel_trap);
+
     struct process *running_process = current_proc();
 
     struct trap_frame *f = running_process->trapframe;
@@ -38,9 +126,7 @@ uint64_t handle_trap() {
     uint64_t scause = READ_CSR(scause);
     uint64_t stval = READ_CSR(stval);
 
-    // TODO: check this
     f->epc = READ_CSR(sepc);
-
 
     uint64_t user_pc = READ_CSR(sepc);
 
@@ -51,22 +137,18 @@ uint64_t handle_trap() {
         // go to the nex instruction when we return from trap
         user_pc += 4;
         WRITE_CSR(sepc, user_pc);
-#ifdef SELFTEST
-    } else if (selftest_expect_fault) {
-        // a selftest caused this on purpose: record it and skip the 4-byte instruction
-        selftest_expect_fault = 0;
-        selftest_fault_scause = scause;
-        WRITE_CSR(sepc, user_pc + 4);
-#endif
     } else {
         PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, user_pc);
     }
 
+    // set the trap handler to point back at the user trap handler
+    set_user_trap_entry();
     // store user satp in a0 as we return to the kernel_entry
     return SATP_SV39 | ((uint64_t)running_process->page_table / PAGE_SIZE);
 }
 
-
+// The entry point for a trap from user mode.
+// stvec points here on start up. Calls handle_user_trap.
 __attribute__((naked))
 __attribute__((aligned(4)))
 __attribute__((section("trampsec")))
@@ -139,6 +221,8 @@ void kernel_entry(void) {
     );
 }
 
+// Prepares return to user mode after kernel_entry & handle_user_trap.
+// Restores all user registers & goes back to user mode.
 __attribute__((naked))
 __attribute__((aligned(4)))
 __attribute__((section("trampsec")))
@@ -195,12 +279,14 @@ void kernel_return(uint64_t satp) {
     );
 }
 
-// Points the kernel exception point to the kernel_entry function.
+// Points stvec to prepare_kernel_trap.
 // Called by kernel_main
-void init_kernel_trap() {
+void init_kernel_entry() {
+    // we set this up to point to the kernel's trap handler not the user's trap handler
+    // since we're in kernel mode and have yet to enter user mode
+    WRITE_CSR(stvec, (uint64_t)prepare_kernel_trap);
+
     #ifdef SELFTEST
-        WRITE_CSR(stvec, TRAMPOLINE + ((uint64_t)kernel_entry - (uint64_t)__trampoline));
         run_selftests();
     #endif
-    WRITE_CSR(stvec, TRAMPOLINE + ((uint64_t)kernel_entry - (uint64_t)__trampoline));
 }

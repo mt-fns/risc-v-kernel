@@ -28,8 +28,8 @@ void handle_syscall(struct trap_frame *f);
 
 // trap.c
 void user_entry(void);
-uint64_t handle_trap(void);
-void init_kernel_trap(void);
+uint64_t handle_user_trap(void);
+void init_kernel_entry(void);
 
 // vm.c
 uint64_t read_satp();

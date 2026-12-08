@@ -98,8 +98,8 @@ static void test_map_pages(void) {
 
 static void test_kernel_text_not_writable(void) {
     // kernel_entry swaps sp with sscratch, so the trap needs a stack to land on
-    static uint8_t trap_stack[4096] __attribute__((aligned(16)));
-    WRITE_CSR(sscratch, (uint64_t) &trap_stack[sizeof(trap_stack)]);
+    // static uint8_t trap_stack[4096] __attribute__((aligned(16)));
+    // WRITE_CSR(sscratch, (uint64_t) &trap_stack[sizeof(trap_stack)]);
 
     selftest_expect_fault = 1;
     __asm__ __volatile__("sb zero, 0(%0)" :: "r"(__kernel_base) : "memory");

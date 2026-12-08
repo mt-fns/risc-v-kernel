@@ -1,4 +1,5 @@
 #include "proc.h"
+#include "defs.h"
 
 
 // all processes
@@ -14,7 +15,7 @@ struct process *proc_b;
 __attribute__((naked)) void switch_context(uint64_t *prev_sp,
                                            uint64_t *next_sp) {
     __asm__ __volatile__(
-        "addi sp, sp, -13 * 8\n"    // reserve space for 13 4-byte registers on the stack
+        "addi sp, sp, -13 * 8\n"    // reserve space for 13 8-byte registers on the stack
         "sd ra,  0  * 8(sp)\n"
         "sd s0,  1  * 8(sp)\n"
         "sd s1,  2  * 8(sp)\n"
@@ -145,7 +146,7 @@ struct process *create_process(const void *image, size_t image_size) {
     proc->trapframe->kernel_satp = read_satp();
     // point to the top (base) of the kernel stack
     proc->trapframe->kernel_sp = (uint64_t)&proc->stack[sizeof(proc->stack)];
-    proc->trapframe->kernel_trap = (uint64_t)handle_trap;
+    proc->trapframe->user_trap_handler = (uint64_t)handle_user_trap;
 
     // map user pages
     for (uint64_t off = 0; off < image_size; off += PAGE_SIZE) {

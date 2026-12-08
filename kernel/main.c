@@ -28,7 +28,7 @@ void kernel_main(void) {
     kernel_init_mem();
     kernel_enable_paging();
 
-    init_kernel_trap();
+    init_kernel_entry();
     init_proc();
 
     create_process(_binary_shell_bin_start, (size_t)_binary_shell_bin_end - (size_t)_binary_shell_bin_start);

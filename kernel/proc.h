@@ -54,7 +54,7 @@ struct trap_frame {
     uint64_t sp;
     // kernel states
     uint64_t kernel_sp;
-    uint64_t kernel_trap;
+    uint64_t user_trap_handler;
     uint64_t kernel_satp;
     uint64_t epc;
 } __attribute__((packed));
