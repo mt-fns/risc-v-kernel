@@ -1,6 +1,7 @@
 #pragma once
-#include "kernel.h"
-
+#include "memlayout.h"
+#include "defs.h"
+#include "vm.h"
 
 #ifndef SELFTEST_PASS_MSG
 #define SELFTEST_PASS_MSG "SELFTEST: ALL PASSED"

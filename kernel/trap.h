@@ -4,4 +4,8 @@
 #include "vm.h"
 #include "proc.h"
 
+#ifdef SELFTEST
+#include "selftest.h"
+#endif
+
 #define SSTATUS_SPIE (1 << 5)
