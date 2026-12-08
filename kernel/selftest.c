@@ -1,6 +1,4 @@
 #include "selftest.h"
-#include "kernel.h"
-#include "memlayout.h"
 
 paddr_t alloc_pages(uint32_t n);
 
