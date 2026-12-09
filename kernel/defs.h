@@ -4,6 +4,7 @@
 
 struct process;
 struct trap_frame;
+struct spinlock;
 
 // memory.c
 void kernel_init_mem(void);
@@ -38,6 +39,10 @@ uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr);
 uint64_t map_page(pagetable_t pagetable, vaddr_t vaddr, paddr_t paddr, uint32_t flags);
 int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm);
 void kernel_enable_paging(void);
+
+// spinlock.c
+void acquire(struct spinlock *lock);
+void release_lock(struct spinlock *lock);
 
 // selftest.c
 __attribute__((noreturn)) void run_selftests(void);
