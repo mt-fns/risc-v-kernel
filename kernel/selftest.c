@@ -1,4 +1,6 @@
 #include "selftest.h"
+#include "defs.h"
+#include "spinlock.h"
 
 paddr_t alloc_pages(uint32_t n);
 
@@ -108,6 +110,84 @@ static void test_kernel_text_not_writable(void) {
     TEST_ASSERT(selftest_fault_scause == 15);   // as a store page fault
 }
 
+// defined in spinlock.c
+extern uint64_t nlocks_held;
+
+#define SSTATUS_SIE (1 << 1)
+
+static int interrupts_enabled(void) {
+    return (READ_CSR(sstatus) & SSTATUS_SIE) != 0;
+}
+
+static void test_spinlocks(void) {
+    struct spinlock a = {0};
+    struct spinlock b = {0};
+
+    uint64_t saved_sstatus = READ_CSR(sstatus);
+    uint64_t saved_sie = READ_CSR(sie);
+    WRITE_CSR(sie, 0);
+    WRITE_CSR(sstatus, saved_sstatus | SSTATUS_SIE);
+
+    TEST_ASSERT(nlocks_held == 0);
+    TEST_ASSERT(interrupts_enabled());
+
+    // single lock
+    acquire(&a);
+    TEST_ASSERT(a.locked == 1);
+    TEST_ASSERT(nlocks_held == 1);
+    TEST_ASSERT(!interrupts_enabled());
+
+    release_lock(&a);
+    TEST_ASSERT(a.locked == 0);
+    TEST_ASSERT(nlocks_held == 0);
+    TEST_ASSERT(interrupts_enabled());
+
+    // inner release must not turn interrupts back on
+    acquire(&a);
+    acquire(&b);
+    TEST_ASSERT(a.locked == 1 && b.locked == 1);
+    TEST_ASSERT(nlocks_held == 2);
+    TEST_ASSERT(!interrupts_enabled());
+
+    release_lock(&b);
+    TEST_ASSERT(a.locked == 1 && b.locked == 0);
+    TEST_ASSERT(nlocks_held == 1);
+    TEST_ASSERT(!interrupts_enabled());
+
+    release_lock(&a);
+    TEST_ASSERT(a.locked == 0);
+    TEST_ASSERT(nlocks_held == 0);
+    TEST_ASSERT(interrupts_enabled());
+
+    // freeing the outer lock first still keeps them off
+    acquire(&a);
+    acquire(&b);
+    release_lock(&a);
+    TEST_ASSERT(a.locked == 0 && b.locked == 1);
+    TEST_ASSERT(nlocks_held == 1);
+    TEST_ASSERT(!interrupts_enabled());
+
+    release_lock(&b);
+    TEST_ASSERT(b.locked == 0);
+    TEST_ASSERT(nlocks_held == 0);
+    TEST_ASSERT(interrupts_enabled());
+
+    // a lock is reusable
+    int counter = 0;
+    for (int i = 0; i < 1000; i++) {
+        acquire(&a);
+        counter++;
+        release_lock(&a);
+    }
+    TEST_ASSERT(counter == 1000);
+    TEST_ASSERT(a.locked == 0);
+    TEST_ASSERT(nlocks_held == 0);
+    TEST_ASSERT(interrupts_enabled());
+
+    WRITE_CSR(sstatus, saved_sstatus);
+    WRITE_CSR(sie, saved_sie);
+}
+
 // Add a test: write a function above, then add one line here.
 static const struct selftest selftests[] = {
     {"trivial", test_trivial},
@@ -115,6 +195,7 @@ static const struct selftest selftests[] = {
     {"alloc_pages", test_alloc_pages},
     {"map_pages", test_map_pages},
     {"kernel_text_not_writable", test_kernel_text_not_writable},
+    {"spinlocks", test_spinlocks},
 };
 
 void run_selftests(void) {
