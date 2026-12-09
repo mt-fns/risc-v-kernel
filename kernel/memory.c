@@ -1,4 +1,5 @@
 #include "memory.h"
+#include "defs.h"
 #include "memlayout.h"
 
 // free kernely memory
@@ -11,6 +12,8 @@ void kfree(void *pa) {
         PANIC("kfree");
     }
 
+    acquire(&kmem.listlock);
+
     // junk fill for catching dangling references
     memset(pa, 1, PAGE_SIZE);
 
@@ -18,6 +21,7 @@ void kfree(void *pa) {
     freenode->next = kmem.head;
     kmem.head = freenode;
     kmem.nfree++;
+    release(&kmem.listlock);
 }
 
 void freerange(void *pa_start, void *pa_end) {
@@ -31,6 +35,12 @@ void freerange(void *pa_start, void *pa_end) {
 
 // Allocates a page of memory or return 0 if no pages left in the free list
 void *kalloc() {
+    acquire(&kmem.listlock);
+    if (!kmem.nfree) {
+        release(&kmem.listlock);
+        return 0;
+    }
+
     struct node *freenode;
     freenode = kmem.head;
 
@@ -39,8 +49,12 @@ void *kalloc() {
         // junk filled
         memset((char *)freenode, 0, PAGE_SIZE);
         kmem.nfree--;
+        release(&kmem.listlock);
         return (void *)freenode;
     }
+    
+    release(&kmem.listlock);
+
 
     return 0;
 }
@@ -49,6 +63,8 @@ void *kalloc() {
 void kernel_init_mem() {
     kmem.nfree = 0;
     kmem.head = NULL;
+    init_lock(&kmem.listlock);
+
     freerange(__free_ram, (void *)__free_ram_end);
 }
 

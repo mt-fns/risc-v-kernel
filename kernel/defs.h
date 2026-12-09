@@ -41,8 +41,9 @@ int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr
 void kernel_enable_paging(void);
 
 // spinlock.c
+void init_lock(struct spinlock *lock);
 void acquire(struct spinlock *lock);
-void release_lock(struct spinlock *lock);
+void release(struct spinlock *lock);
 
 // selftest.c
 __attribute__((noreturn)) void run_selftests(void);

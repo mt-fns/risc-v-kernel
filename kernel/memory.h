@@ -2,6 +2,7 @@
 #include "types.h"
 #include "common.h"
 #include "defs.h"
+#include "spinlock.h"
 
 #define PAGE_SIZE 4096
 
@@ -12,5 +13,6 @@ struct node {
 
 struct freelist {
     uint64_t nfree;
+    struct spinlock listlock;
     struct node *head;
 };
