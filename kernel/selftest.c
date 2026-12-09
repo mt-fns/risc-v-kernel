@@ -137,7 +137,7 @@ static void test_spinlocks(void) {
     TEST_ASSERT(nlocks_held == 1);
     TEST_ASSERT(!interrupts_enabled());
 
-    release_lock(&a);
+    release(&a);
     TEST_ASSERT(a.locked == 0);
     TEST_ASSERT(nlocks_held == 0);
     TEST_ASSERT(interrupts_enabled());
@@ -149,12 +149,12 @@ static void test_spinlocks(void) {
     TEST_ASSERT(nlocks_held == 2);
     TEST_ASSERT(!interrupts_enabled());
 
-    release_lock(&b);
+    release(&b);
     TEST_ASSERT(a.locked == 1 && b.locked == 0);
     TEST_ASSERT(nlocks_held == 1);
     TEST_ASSERT(!interrupts_enabled());
 
-    release_lock(&a);
+    release(&a);
     TEST_ASSERT(a.locked == 0);
     TEST_ASSERT(nlocks_held == 0);
     TEST_ASSERT(interrupts_enabled());
@@ -162,12 +162,12 @@ static void test_spinlocks(void) {
     // freeing the outer lock first still keeps them off
     acquire(&a);
     acquire(&b);
-    release_lock(&a);
+    release(&a);
     TEST_ASSERT(a.locked == 0 && b.locked == 1);
     TEST_ASSERT(nlocks_held == 1);
     TEST_ASSERT(!interrupts_enabled());
 
-    release_lock(&b);
+    release(&b);
     TEST_ASSERT(b.locked == 0);
     TEST_ASSERT(nlocks_held == 0);
     TEST_ASSERT(interrupts_enabled());
@@ -177,7 +177,7 @@ static void test_spinlocks(void) {
     for (int i = 0; i < 1000; i++) {
         acquire(&a);
         counter++;
-        release_lock(&a);
+        release(&a);
     }
     TEST_ASSERT(counter == 1000);
     TEST_ASSERT(a.locked == 0);
