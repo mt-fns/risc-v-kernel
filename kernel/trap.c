@@ -48,6 +48,11 @@ void handle_kernel_trap() {
     uint64_t stval = READ_CSR(stval);
     uint64_t user_pc = READ_CSR(sepc);
 
+    if (scause == 5) {
+        printf("Timer Interrupt!\n");
+        set_timer_interrupt();
+    }
+
     #ifdef SELFTEST
     if (selftest_expect_fault) {
         selftest_expect_fault = 0;
@@ -137,6 +142,10 @@ uint64_t handle_user_trap() {
         // go to the nex instruction when we return from trap
         user_pc += 4;
         WRITE_CSR(sepc, user_pc);
+    } else if (scause == 5) {
+        // timer interrupt
+        printf("Timer Interrupt!\n");
+        set_timer_interrupt();
     } else {
         PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, user_pc);
     }
@@ -285,6 +294,7 @@ void init_kernel_entry() {
     // we set this up to point to the kernel's trap handler not the user's trap handler
     // since we're in kernel mode and have yet to enter user mode
     WRITE_CSR(stvec, (uint64_t)prepare_kernel_trap);
+    enable_interrupts();
 
     #ifdef SELFTEST
         run_selftests();

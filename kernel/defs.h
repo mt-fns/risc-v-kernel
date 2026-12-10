@@ -5,6 +5,11 @@
 struct process;
 struct trap_frame;
 struct spinlock;
+struct sbiret;
+
+// sbi.c
+struct sbiret sbi_call(long arg0, long arg1, long arg2, long arg3, long arg4,
+                       long arg5, long fid, long eid) ;
 
 // memory.c
 void kernel_init_mem(void);
@@ -45,8 +50,21 @@ void init_lock(struct spinlock *lock);
 void acquire(struct spinlock *lock);
 void release(struct spinlock *lock);
 
+// timer.c
+struct sbiret set_timer_interrupt();
+void init_supervisor_timer();
+void clear_timer_interrupt();
+
 // selftest.c
 __attribute__((noreturn)) void run_selftests(void);
+
+static inline void disable_interrupts(void) {
+    __asm__ volatile("csrci sstatus, 2" ::: "memory");
+}
+
+static inline void enable_interrupts(void) {
+    __asm__ volatile("csrsi sstatus, 2" ::: "memory");
+}
 
 // The test kernel can't sit in a loop after a panic: fail the run right away.
 #ifdef SELFTEST

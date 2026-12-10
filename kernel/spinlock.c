@@ -5,13 +5,6 @@
 // of all locks held by any process. if this counter is > 0, disable interrupts to prevent deadlocks
 uint64_t nlocks_held = 0;
 
-static inline void disable_interrupts(void) {
-    __asm__ volatile("csrci sstatus, 2" ::: "memory");
-}
-
-static inline void enable_interrupts(void) {
-    __asm__ volatile("csrsi sstatus, 2" ::: "memory");
-}
 
 void init_lock(struct spinlock *lock) {
     lock->locked = 0;
