@@ -48,7 +48,7 @@ void handle_kernel_trap() {
     uint64_t stval = READ_CSR(stval);
     uint64_t user_pc = READ_CSR(sepc);
 
-    if (scause == 5) {
+    if (scause == 0x8000000000000005) {
         printf("Timer Interrupt!\n");
         set_timer_interrupt();
     }
@@ -142,7 +142,7 @@ uint64_t handle_user_trap() {
         // go to the nex instruction when we return from trap
         user_pc += 4;
         WRITE_CSR(sepc, user_pc);
-    } else if (scause == 5) {
+    } else if (scause == 0x8000000000000005) {
         // timer interrupt
         printf("Timer Interrupt!\n");
         set_timer_interrupt();

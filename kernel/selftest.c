@@ -188,7 +188,6 @@ static void test_spinlocks(void) {
     WRITE_CSR(sie, saved_sie);
 }
 
-// Add a test: write a function above, then add one line here.
 static const struct selftest selftests[] = {
     {"trivial", test_trivial},
     {"string", test_string},
