@@ -15,6 +15,7 @@ KERNEL_SRCS = \
   kernel/syscall.c \
   kernel/sbi.c \
   kernel/spinlock.c \
+  kernel/timer.c \
   libc/common.c
 # every kernel header so editing any of them triggers a rebuild
 KERNEL_HDRS = $(wildcard kernel/*.h) libc/common.h
