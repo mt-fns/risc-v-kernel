@@ -1,8 +1,7 @@
 #pragma once
 #include "memory.h" // PAGE_SIZE, used by TRAMPOLINE / TRAPFRAME
 
-// Symbols defined in kernel.ld. Declared as arrays so that the name itself
-// is the address; never declare these as pointers.
+
 extern char __kernel_base[];         // start of the kernel image
 extern char __trampoline[];          // trampoline page (inside .text)
 extern char __etext[];               // end of kernel text
