@@ -34,7 +34,7 @@ SELFTEST_PASS = SELFTEST: ALL PASSED
 
 .PHONY: all fs qemu qemu-gdb test clean
 
-all: shell.elf kernel.elf
+all: shell.elf cat.elf kernel.elf
 
 # Build the shell
 shell.elf: user/shell.c user/user.c libc/common.c
@@ -45,20 +45,27 @@ shell.elf: user/shell.c user/user.c libc/common.c
 # shell.bin.o is produced by the shell.elf recipe
 shell.bin.o: shell.elf ;
 
+
+# Build the cat program
+# TODO: make a rule to build all user program in user/ automatically
+cat.elf: user/cat.c user/user.c libc/common.c
+	$(CC) $(CFLAGS) -Wl,-Tuser/user.ld -Wl,-Map=cat.map -o cat.elf user/cat.c user/user.c libc/common.c
+	$(OBJCOPY) --set-section-flags .bss=alloc,contents -O binary cat.elf cat.bin
+	$(OBJCOPY) -I binary -O elf64-littleriscv cat.bin cat.bin.o
+
+cat.bin.o: cat.elf ;
+
 # Build the kernel
-kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) shell.bin.o
-	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel/kernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) shell.bin.o
+kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) shell.bin.o cat.bin.o
+	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel/kernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) shell.bin.o cat.bin.o
 
 
-# Build the test kernel: same sources plus selftest.c, with SELFTEST defined.
-kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h shell.bin.o
+# Build the test kernel
+kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h shell.bin.o cat.bin.o
 	$(CC) $(CFLAGS) $(KERNEL_ARCH) -DSELFTEST -DSELFTEST_PASS_MSG='"$(SELFTEST_PASS)"' \
-		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c shell.bin.o
+		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c shell.bin.o cat.bin.o
 
-# Run the test kernel. Passes only if QEMU exits 0 *and* the pass line was
-# printed; a timeout (exit 124), a panic, or a silent shutdown all fail.
-# Output is kept in test.log. 2>&1 matters: OpenSBI uses semihosting as the
-# console here, and QEMU writes semihosting output to stderr.
+# Run the test kernel
 test: kernel-test.elf
 	@set -o pipefail; \
 	timeout -k 2 $(TEST_TIMEOUT) $(QEMU) $(QEMUOPTS) -kernel kernel-test.elf \
@@ -91,7 +98,7 @@ QEMUGDB = $(shell if $(QEMU) -help | grep -q '^-gdb'; \
 .gdbinit: .gdbinit.tmpl-riscv
 	sed -e "s/:1234/:$(GDBPORT)/" -e "s/^symbol-file kernel\.elf$$/symbol-file $(KERNEL)/" < $< > $@
 
-qemu-gdb: shell.elf $(KERNEL) fs .gdbinit
+qemu-gdb: shell.elf cat.elf $(KERNEL) fs .gdbinit
 	$(QEMU) $(QEMUOPTS) -d unimp,guest_errors,int,cpu_reset -D qemu.log -kernel $(KERNEL) \
 		-S $(QEMUGDB)
 
@@ -99,7 +106,7 @@ print-gdbport:
 	@echo $(GDBPORT)
 
 clean:
-	rm -f *.elf *.map shell.bin shell.bin.o disk.tar qemu.log qemu-test.log test.log
+	rm -f *.elf *.map shell.bin shell.bin.o cat.bin.o disk.tar qemu.log qemu-test.log test.log
 
 # Create TAR file for file system
 fs:
