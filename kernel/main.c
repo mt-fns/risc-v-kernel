@@ -6,6 +6,7 @@
 
 // user application raw binary content & raw binary size (including bss region)
 extern char _binary_shell_bin_start[], _binary_shell_bin_size[], _binary_shell_bin_end[];
+extern char _binary_cat_bin_start[], _binary_cat_bin_size[], _binary_cat_bin_end[];
 
 // void proc_a_entry(void) {
 //     printf("starting process A\n");
@@ -35,6 +36,8 @@ void kernel_main(void) {
     set_timer_interrupt();
 
     create_process(_binary_shell_bin_start, (size_t)_binary_shell_bin_end - (size_t)_binary_shell_bin_start);
+    create_process(_binary_cat_bin_start, (size_t)_binary_cat_bin_end - (size_t)_binary_cat_bin_start);
+    
     yield();
     PANIC("switched to idle process");
 }
