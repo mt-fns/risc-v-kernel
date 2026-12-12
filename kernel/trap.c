@@ -51,6 +51,7 @@ void handle_kernel_trap() {
     if (scause == 0x8000000000000005) {
         printf("Timer Interrupt!\n");
         set_timer_interrupt();
+        yield();
     }
 
     #ifdef SELFTEST
@@ -143,9 +144,10 @@ uint64_t handle_user_trap() {
         user_pc += 4;
         WRITE_CSR(sepc, user_pc);
     } else if (scause == 0x8000000000000005) {
-        // timer interrupt
+        // TODO: refactor the scause code to #define
         printf("Timer Interrupt!\n");
         set_timer_interrupt();
+        yield();
     } else {
         PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, user_pc);
     }

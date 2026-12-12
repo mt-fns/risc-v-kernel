@@ -1,6 +1,6 @@
 #include "user.h"
 
 void main(void) {
-    printf("yello world!");
-    for (;;);
+    for (;;) printf("yello world!\n");
+
 }
