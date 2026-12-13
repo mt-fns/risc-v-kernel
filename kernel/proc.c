@@ -144,6 +144,8 @@ struct process *create_process(const void *image, size_t image_size) {
     }
 
     proc->pid = i + 1;
+    printf("pid: %d\n", proc->pid);
+
     proc->state = PROC_RUNNABLE;
     proc->sp = (uint64_t) sp;
     proc->page_table = page_table;
@@ -163,27 +165,36 @@ void init_proc() {
     running_process = idle_process;
 }
 
-
+// Pick a RUNNABLE process to dispatch
 void schedule() {    
+    int running_idx = 0;
+
     for(;;) {
         struct process *runnable_process = idle_process;
-        int i;
 
-        for (i = 0; i < PROCS_MAX; i++) {
+        // TODO: mod by num available procs instead of PROCS MAX
+        // also check the break if statement i deleted & if we need to remove the current proc pid != running proc pid
+        running_idx = running_idx >= PROCS_MAX ? (running_idx % PROCS_MAX) : running_idx;
+        printf("running idx: %d\n", running_idx);
+
+
+        for (int i = running_idx; i < PROCS_MAX; i++) {
             // note: pid 0 is the idle process which is not runnable
             if (processes[i].state == PROC_RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
+                running_idx = i;
                 runnable_process = &processes[i];
                 break;
             }
         }
 
-        // no other process ready to be run
-        // TODO: remove this and change the processs array to a queue
-        // it doesnt make sense to not run the previous process if no other proc is available
-        if (runnable_process == running_process) {
+        if (runnable_process == idle_process) {
+            // no proc ready to run from this index forward, we reset the index
+            running_idx = 0;
             continue;
         }
+
         uint64_t *next_process_sp = &runnable_process->sp;
+        printf("running process id: %d\n", runnable_process->pid);
 
         running_process = runnable_process;
         switch_context(&scheduler.sp, next_process_sp);
