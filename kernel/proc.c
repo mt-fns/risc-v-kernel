@@ -9,8 +9,9 @@ struct process processes[PROCS_MAX];
 struct process *idle_process;
 struct process *running_process;
 
-struct process *proc_a;
-struct process *proc_b;
+// scheduler process that yield switches to
+// we really only need the sp here
+struct process scheduler;
 
 __attribute__((naked)) void switch_context(uint64_t *prev_sp,
                                            uint64_t *next_sp) {
@@ -52,45 +53,10 @@ __attribute__((naked)) void switch_context(uint64_t *prev_sp,
 }
 
 void yield(void) {
-    struct process *runnable_process = idle_process;
-    int i;
-
-    for (i = 0; i < PROCS_MAX; i++) {
-        // note: pid 0 is the idle process which is not runnable
-        if (processes[i].state == PROC_RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
-            runnable_process = &processes[i];
-            break;
-        }
-    }
-
-    // no other process ready to be run
-    if (runnable_process == running_process) {
-        return;
-    }
-
-    /*
-        we set the sscractch register to the top of the next running process's stack.
-        this is a convention shared by the switch context code and the trap handler code
-        such that when a kernel trap occurs, we know to set sp to the top of the 
-        current running process's kernel stack (the sp of the interrupted code is not to be trusted)
-    */ 
-    // __asm__ __volatile__(
-    //     "sfence.vma\n"
-    //     "csrw satp, %[satp]\n"
-    //     "sfence.vma\n"
-    //     "csrw sscratch, %[sscratch]\n"
-    //     :
-    //     : [satp] "r" (SATP_SV39 | ((uint64_t)runnable_process->page_table / PAGE_SIZE)),
-    //       [sscratch] "r" ((uint64_t) &runnable_process->stack[sizeof(runnable_process->stack)])
-    // );
-
-    uint64_t *next_process_sp = &runnable_process->sp;
     uint64_t *curr_process_sp = &running_process->sp;
-
-    running_process = runnable_process;
-    switch_context(curr_process_sp, next_process_sp);
+    // printf("%d\n", curr_process_sp);
+    switch_context(curr_process_sp, &scheduler.sp);
 }
-
 
 
 // pc here points to the entry point of the process
@@ -195,4 +161,31 @@ void init_proc() {
     idle_process = create_process(NULL, 0);
     idle_process->pid = 0;
     running_process = idle_process;
+}
+
+
+void schedule() {    
+    for(;;) {
+        struct process *runnable_process = idle_process;
+        int i;
+
+        for (i = 0; i < PROCS_MAX; i++) {
+            // note: pid 0 is the idle process which is not runnable
+            if (processes[i].state == PROC_RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
+                runnable_process = &processes[i];
+                break;
+            }
+        }
+
+        // no other process ready to be run
+        // TODO: remove this and change the processs array to a queue
+        // it doesnt make sense to not run the previous process if no other proc is available
+        if (runnable_process == running_process) {
+            continue;
+        }
+        uint64_t *next_process_sp = &runnable_process->sp;
+
+        running_process = runnable_process;
+        switch_context(&scheduler.sp, next_process_sp);
+    }
 }

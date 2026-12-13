@@ -22,6 +22,7 @@ void yield(void);
 struct process *create_process(const void *image, size_t image_size);
 struct process *current_proc(void);
 void init_proc(void);
+void schedule();
 
 // sbi.c
 void putchar(char ch);
