@@ -14,6 +14,7 @@ struct process {
     // process states
     int pid;
     int state;           // PROC_UNUSED or PROC_RUNNABLE
+    int parent_pid;
     vaddr_t sp;          
     uint64_t *page_table;
     size_t pt_sz;  // size of address space in page table

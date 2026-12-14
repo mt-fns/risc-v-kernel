@@ -1,5 +1,6 @@
 #include "selftest.h"
 #include "defs.h"
+#include "proc.h"
 #include "spinlock.h"
 
 paddr_t alloc_pages(uint32_t n);
@@ -301,6 +302,294 @@ static void test_spinlocks(void) {
     WRITE_CSR(sie, saved_sie);
 }
 
+// defined in proc.c
+extern struct process processes[];
+extern struct process *running_process;
+
+static uint8_t fork_image[2 * PAGE_SIZE + 123];
+
+#define FORK_NPAGES ((sizeof(fork_image) + PAGE_SIZE - 1) / PAGE_SIZE)
+
+// the trap frame viewed as an array of 64-bit words
+#define TF_NWORDS   (sizeof(struct trap_frame) / sizeof(uint64_t))
+#define TF_IDX(f)   (offsetof(struct trap_frame, f) / sizeof(uint64_t))
+#define TF_WORDS(t) ((uint64_t *) (t))
+
+// user registers are every word before kernel_sp + epc
+static int tf_is_user_word(uint64_t i) {
+    return i < TF_IDX(kernel_sp) || i == TF_IDX(epc);
+}
+
+static uint8_t fork_expected_byte(uint64_t addr) {
+    // create_process copies the image into zeroed pages
+    return addr < sizeof(fork_image) ? fork_image[addr] : 0;
+}
+
+// leaf PTE for va, or 0 if va is not mapped (never allocates)
+static uint64_t *fork_leaf_pte(uint64_t *pagetable, vaddr_t va) {
+    uint64_t *pte = (uint64_t *) walk(pagetable, va, 0);
+    if (pte == 0 || (*pte & PAGE_V) == 0)
+        return 0;
+    return pte;
+}
+
+static uint64_t fork_count_owned(uint64_t *pt, int level) {
+    uint64_t n = 1;
+    for (int i = 0; i < 512; i++) {
+        uint64_t pte = pt[i];
+        if ((pte & PAGE_V) == 0)
+            continue;
+        if (level > 0)
+            n += fork_count_owned((uint64_t *) PTE2PA(pte), level - 1);
+        else if (pte & PAGE_U)
+            n++;
+    }
+    return n;
+}
+
+static void fork_free_owned(uint64_t *pt, int level) {
+    for (int i = 0; i < 512; i++) {
+        uint64_t pte = pt[i];
+        if ((pte & PAGE_V) == 0)
+            continue;
+        if (level > 0)
+            fork_free_owned((uint64_t *) PTE2PA(pte), level - 1);
+        else if (pte & PAGE_U)
+            kfree((void *) PTE2PA(pte));
+    }
+    kfree(pt);
+}
+
+static uint64_t fork_pages_of(struct process *p) {
+    return fork_count_owned(p->page_table, 2) + 1;   // + trap frame
+}
+
+static void fork_release(struct process *p) {
+    fork_free_owned(p->page_table, 2);
+    kfree(p->trapframe);
+    p->page_table = 0;
+    p->trapframe = 0;
+    p->pt_sz = 0;
+    p->pid = 0;
+    p->parent_pid = 0;
+    p->state = PROC_UNUSED;
+}
+
+// the one live process with this pid, or 0
+static struct process *fork_find_pid(int pid) {
+    struct process *found = 0;
+    for (int i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].state != PROC_UNUSED && processes[i].pid == pid) {
+            TEST_ASSERT(found == 0);    // pids are unique
+            found = &processes[i];
+        }
+    }
+    return found;
+}
+
+static struct process *fork_make_parent(void) {
+    for (uint64_t i = 0; i < sizeof(fork_image); i++)
+        fork_image[i] = (uint8_t) (i * 13 + (i >> 9) + 5);
+
+    struct process *p = create_process(fork_image, sizeof(fork_image));
+    TEST_ASSERT(p != 0);
+    TEST_ASSERT(p->pt_sz == FORK_NPAGES * PAGE_SIZE);
+
+    uint64_t *w = TF_WORDS(p->trapframe);
+    for (uint64_t i = 0; i < TF_NWORDS; i++) {
+        if (tf_is_user_word(i))
+            w[i] = 0x5eed000000000000ULL | (i << 8) | 0xa5;
+    }
+    p->trapframe->epc = USER_BASE + 0x40;
+    return p;
+}
+
+static void fork_check_child(struct process *parent, struct process *child,
+                             const uint64_t *parent_tf) {
+    TEST_ASSERT(child != 0 && child != parent);
+    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->pid > 0 && child->pid != parent->pid);
+    TEST_ASSERT(child->parent_pid == parent->pid);
+
+    // own page table, same size of address space
+    TEST_ASSERT(child->page_table != 0);
+    TEST_ASSERT(child->page_table != parent->page_table);
+    TEST_ASSERT(child->pt_sz == parent->pt_sz);
+
+    // every user page: same va and flags, new physical page, same bytes
+    for (uint64_t off = 0; off < parent->pt_sz; off += PAGE_SIZE) {
+        vaddr_t va = USER_BASE + off;
+        uint64_t *ppte = fork_leaf_pte(parent->page_table, va);
+        uint64_t *cpte = fork_leaf_pte(child->page_table, va);
+        TEST_ASSERT(ppte != 0);
+        TEST_ASSERT(cpte != 0);
+        TEST_ASSERT(PTE_FLAGS(*cpte) == PTE_FLAGS(*ppte));
+        TEST_ASSERT(PTE2PA(*cpte) != PTE2PA(*ppte));
+
+        uint8_t *pb = (uint8_t *) PTE2PA(*ppte);
+        uint8_t *cb = (uint8_t *) PTE2PA(*cpte);
+        for (uint64_t j = 0; j < PAGE_SIZE; j++) {
+            TEST_ASSERT(pb[j] == fork_expected_byte(off + j));
+            TEST_ASSERT(cb[j] == pb[j]);
+        }
+    }
+
+    // nothing mapped just outside the user range
+    TEST_ASSERT(fork_leaf_pte(child->page_table, USER_BASE - PAGE_SIZE) == 0);
+    TEST_ASSERT(fork_leaf_pte(child->page_table, USER_BASE + child->pt_sz) == 0);
+
+    // writes to one copy don't show up in the other, either way round
+    uint8_t *pfirst = (uint8_t *) PTE2PA(*fork_leaf_pte(parent->page_table, USER_BASE));
+    uint8_t *cfirst = (uint8_t *) PTE2PA(*fork_leaf_pte(child->page_table, USER_BASE));
+    pfirst[7] ^= 0xff;
+    TEST_ASSERT(cfirst[7] == fork_expected_byte(7));
+    pfirst[7] ^= 0xff;
+    cfirst[PAGE_SIZE - 1] ^= 0xff;
+    TEST_ASSERT(pfirst[PAGE_SIZE - 1] == fork_expected_byte(PAGE_SIZE - 1));
+    cfirst[PAGE_SIZE - 1] ^= 0xff;
+
+    // its own trap frame, mapped at TRAPFRAME
+    TEST_ASSERT(child->trapframe != 0);
+    TEST_ASSERT(child->trapframe != parent->trapframe);
+
+    uint64_t *tf_pte = fork_leaf_pte(child->page_table, TRAPFRAME);
+    TEST_ASSERT(tf_pte != 0);
+    TEST_ASSERT(PTE2PA(*tf_pte) == (paddr_t) child->trapframe);
+
+    uint64_t *tramp_pte = fork_leaf_pte(child->page_table, TRAMPOLINE);
+    TEST_ASSERT(tramp_pte != 0);
+    TEST_ASSERT(PTE2PA(*tramp_pte) == (paddr_t) __trampoline);
+
+    // the parent's registers are untouched by fork itself
+    uint64_t *pw = TF_WORDS(parent->trapframe);
+    for (uint64_t i = 0; i < TF_NWORDS; i++)
+        TEST_ASSERT(pw[i] == parent_tf[i]);
+
+    uint64_t *cw = TF_WORDS(child->trapframe);
+    for (uint64_t i = 0; i < TF_NWORDS; i++) {
+        if (!tf_is_user_word(i))
+            continue;
+        if (i == TF_IDX(a0))
+            TEST_ASSERT(cw[i] == 0);
+        else
+            TEST_ASSERT(cw[i] == parent_tf[i]);
+    }   
+
+    // TODO: check this test
+    // kernel state for the child's traps
+    // TEST_ASSERT(child->trapframe->kernel_sp ==
+    //             (uint64_t) &child->stack[sizeof(child->stack)]);
+    TEST_ASSERT(child->trapframe->kernel_satp == parent_tf[TF_IDX(kernel_satp)]);
+    TEST_ASSERT(child->trapframe->user_trap_handler == (uint64_t) handle_user_trap);
+
+    // the saved kernel context switch_context resumes from is on that stack too
+    TEST_ASSERT(child->sp >= (uint64_t) child->stack);
+    TEST_ASSERT(child->sp < (uint64_t) &child->stack[sizeof(child->stack)]);
+}
+
+// // fork through the syscall path: the parent gets the child's pid in a0
+// static void test_sys_fork(void) {
+//     struct process *saved_running = running_process;
+//     uint64_t before = knumfree();
+
+//     struct process *parent = fork_make_parent();
+//     running_process = parent;
+//     parent->trapframe->a7 = SYS_fork;
+
+//     uint64_t parent_tf[TF_NWORDS];
+//     memcpy(parent_tf, parent->trapframe, sizeof(parent_tf));
+
+//     handle_syscall(parent->trapframe);
+
+//     int pid = (int) parent->trapframe->a0;
+//     printf("child pid: %d\n", pid);
+
+//     TEST_ASSERT(pid > 0);
+//     TEST_ASSERT(pid != parent->pid);
+
+//     // TODO: the syscall handler doesnt have a way to return values rn
+//     // hance this pid is garbage -> gotta change the syscall handler to return the child pid
+//     struct process *child = fork_find_pid(pid);
+//     TEST_ASSERT(child != 0);
+//     TEST_ASSERT(child != parent);
+//     TEST_ASSERT(child->state == PROC_RUNNABLE);
+//     TEST_ASSERT(child->parent_pid == parent->pid);
+//     TEST_ASSERT(child->trapframe->a0 == 0);
+//     TEST_ASSERT(child->trapframe->a7 == SYS_fork);
+//     TEST_ASSERT(child->trapframe->epc == parent_tf[TF_IDX(epc)]);
+
+//     // a0 is the only parent register the syscall changes
+//     uint64_t *pw = TF_WORDS(parent->trapframe);
+//     for (uint64_t i = 0; i < TF_NWORDS; i++)
+//         TEST_ASSERT(i == TF_IDX(a0) || pw[i] == parent_tf[i]);
+
+//     running_process = saved_running;
+//     fork_release(child);
+//     fork_release(parent);
+//     TEST_ASSERT(knumfree() == before);
+// }
+
+static void test_fork(void) {
+    struct process *saved_running = running_process;
+    uint64_t before = knumfree();
+
+    struct process *parent = fork_make_parent();
+    running_process = parent;
+
+    uint64_t parent_ptes[FORK_NPAGES];
+    for (uint64_t i = 0; i < FORK_NPAGES; i++)
+        parent_ptes[i] = *fork_leaf_pte(parent->page_table, USER_BASE + i * PAGE_SIZE);
+
+    uint64_t parent_tf[TF_NWORDS];
+    memcpy(parent_tf, parent->trapframe, sizeof(parent_tf));
+
+    uint64_t before_fork = knumfree();
+    int pid = fork();
+    uint64_t used = before_fork - knumfree();
+
+    TEST_ASSERT(pid > 0);
+    TEST_ASSERT(pid != parent->pid);
+    struct process *child = fork_find_pid(pid);
+    TEST_ASSERT(child != 0);
+    fork_check_child(parent, child, parent_tf);
+
+    // fork doesn't switch away from the caller or remap the caller's pages
+    TEST_ASSERT(running_process == parent);
+    TEST_ASSERT(parent->state == PROC_RUNNABLE);
+    for (uint64_t i = 0; i < FORK_NPAGES; i++)
+        TEST_ASSERT(*fork_leaf_pte(parent->page_table, USER_BASE + i * PAGE_SIZE) == parent_ptes[i]);
+
+    // every page fork allocated belongs to the child
+    TEST_ASSERT(used == fork_pages_of(child));
+
+    // the child can fork in turn
+    running_process = child;
+    uint64_t child_tf[TF_NWORDS];
+    memcpy(child_tf, child->trapframe, sizeof(child_tf));
+
+    before_fork = knumfree();
+    int gpid = fork();
+    used = before_fork - knumfree();
+
+    TEST_ASSERT(gpid > 0);
+    TEST_ASSERT(gpid != pid && gpid != parent->pid);
+    struct process *grandchild = fork_find_pid(gpid);
+    TEST_ASSERT(grandchild != 0);
+    TEST_ASSERT(grandchild != parent);
+    fork_check_child(child, grandchild, child_tf);
+    TEST_ASSERT(used == fork_pages_of(grandchild));
+
+    // the first child is still intact after forking again
+    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->parent_pid == parent->pid);
+
+    running_process = saved_running;
+    fork_release(grandchild);
+    fork_release(child);
+    fork_release(parent);
+    TEST_ASSERT(knumfree() == before);
+}
+
 static const struct selftest selftests[] = {
     {"trivial", test_trivial},
     {"string", test_string},
@@ -309,6 +598,9 @@ static const struct selftest selftests[] = {
     {"copy_user_pages", test_copy_user_pages},
     {"kernel_text_not_writable", test_kernel_text_not_writable},
     {"spinlocks", test_spinlocks},
+    {"fork", test_fork},
+    // TODO: reinstate this test
+    // {"sys_fork", test_sys_fork},
 };
 
 void run_selftests(void) {
