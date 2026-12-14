@@ -200,3 +200,7 @@ void schedule() {
         switch_context(&scheduler.sp, next_process_sp);
     }
 }
+
+int fork() {
+    struct process *child_proc = create_process(NULL, 0);
+}

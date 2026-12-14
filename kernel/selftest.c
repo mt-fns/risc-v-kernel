@@ -81,7 +81,7 @@ static void test_map_pages(void) {
 
         uint64_t *pte = (uint64_t *) walk(root, v, 0);
         TEST_ASSERT(pte != 0);
-        TEST_ASSERT(*pte == (((p >> 12) << 10) | perm | PAGE_V));
+        TEST_ASSERT(*pte == (PA2PTE(p) | perm | PAGE_V));
     }
 
     // neighbours on either side of the range must stay unmapped
@@ -90,8 +90,8 @@ static void test_map_pages(void) {
 
     TEST_ASSERT(knumfree() == before - 3);
 
-    uint64_t *l1 = (uint64_t *) ((root[va >> 30] >> 10) << 12);
-    uint64_t *l0 = (uint64_t *) ((l1[(va >> 21) & 0x1ff] >> 10) << 12);
+    uint64_t *l1 = (uint64_t *) PTE2PA(root[va >> 30]);
+    uint64_t *l0 = (uint64_t *) PTE2PA(l1[(va >> 21) & 0x1ff]);
     kfree(l0);
     kfree(l1);
     kfree(root);

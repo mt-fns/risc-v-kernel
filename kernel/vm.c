@@ -1,5 +1,8 @@
 #include "vm.h"
+#include "defs.h"
 #include "memlayout.h"
+#include "memory.h"
+#include "types.h"
 
 // kernel page table
 pagetable_t kernel_pagetable;
@@ -27,11 +30,11 @@ uint64_t walk(pagetable_t pagetable, vaddr_t vaddr, int should_alloc) {
         }
 
         // allocate pte for second layer page table
-        table2[vpn2] = ((pt_paddr / PAGE_SIZE) << 10 | PAGE_V);
+        table2[vpn2] = (PA2PTE(pt_paddr) | PAGE_V);
     }
 
     uint64_t vpn1 = ((vaddr << 34) >> 34) >> 21;
-    uint64_t *table1 = (uint64_t *) ((table2[vpn2] >> 10) * PAGE_SIZE);
+    uint64_t *table1 = (uint64_t *) PTE2PA(table2[vpn2]);
 
     if ((table1[vpn1] & PAGE_V) == 0) {
         if (!should_alloc) return 0;
@@ -41,11 +44,11 @@ uint64_t walk(pagetable_t pagetable, vaddr_t vaddr, int should_alloc) {
         }
 
         // allocate pte for third layer page table
-        table1[vpn1] = ((pt_paddr / PAGE_SIZE) << 10 | PAGE_V);
+        table1[vpn1] = (PA2PTE(pt_paddr) | PAGE_V);
     }
 
     uint64_t vpn0 = ((vaddr << 43) >> 43) >> 12;
-    uint64_t *table0 = (uint64_t *) (uint64_t) ((table1[vpn1] >> 10) << 12);
+    uint64_t *table0 = (uint64_t *) (uint64_t) PTE2PA(table1[vpn1]);
 
     return (uint64_t) &table0[vpn0];
 }
@@ -67,7 +70,7 @@ uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr) {
         return 0;
     }
 
-    paddr_t pa = (((pte) >> 10) << 12);
+    paddr_t pa = PTE2PA(pte);
     return pa;
 }
 
@@ -92,7 +95,7 @@ uint64_t map_page(pagetable_t pagetable, vaddr_t vaddr, paddr_t paddr, uint32_t 
         return 0;
     }
 
-    *pte_addr = ((paddr >> 12) << 10) | flags | PAGE_V;
+    *pte_addr = PA2PTE(paddr) | flags | PAGE_V;
     return (uint64_t) pte_addr;
 }
 
@@ -126,6 +129,34 @@ int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr
     return 0;
 }
 
+// Copies over user pages from one PT to another with the same permissions + vaddr.
+// Allocates new physical pages in the 'to' PT with the same contents as the pages mapped in 'from'.
+void copy_user_pages(pagetable_t from, pagetable_t to, size_t size) {
+    // loop through all user vaddrs
+    for (uint64_t off = 0; off < size; off+= PAGE_SIZE) {
+        vaddr_t curr_vaddr = USER_BASE + off;
+        uint64_t *pte_addr;
+
+        // check if pte exists & is valid
+        if ((pte_addr = (uint64_t *) walk(from, curr_vaddr, 0)) == 0) 
+            continue; // pte not found
+        if ((*pte_addr & PAGE_V) == 0)
+            continue; // physical page not allocated
+        
+        paddr_t pa = (paddr_t) PTE2PA(*pte_addr);
+        int flags = PTE_FLAGS(*pte_addr);
+
+        // allocate a new page that will contain the contents of the original page
+        paddr_t new_page = (paddr_t) kalloc();
+        if (!new_page)
+            PANIC("copy_user_pages: unable to allocate copied page");
+
+        memcpy((void *) new_page, (void *) pa, PAGE_SIZE);
+
+        if (!map_page(to, curr_vaddr, new_page, flags))
+            PANIC("create process: user map pages");        
+    }
+}
 
 void kernel_enable_paging() {
     kernel_pagetable = kalloc();
