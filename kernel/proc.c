@@ -1,5 +1,6 @@
 #include "proc.h"
 #include "defs.h"
+#include <stdint.h>
 
 
 // all processes
@@ -115,7 +116,8 @@ struct process *create_process(const void *image, size_t image_size) {
     proc->trapframe->user_trap_handler = (uint64_t)handle_user_trap;
 
     // map user pages
-    for (uint64_t off = 0; off < image_size; off += PAGE_SIZE) {
+    uint64_t off;
+    for (off = 0; off < image_size; off += PAGE_SIZE) {
         paddr_t page = (paddr_t) kalloc();
         if (!page) 
             PANIC("create process: no memory");
@@ -132,6 +134,7 @@ struct process *create_process(const void *image, size_t image_size) {
             PANIC("create process: user map pages");
         }
     }
+    proc->pt_sz = off;
 
     // map trampoline page
     if (map_pages(page_table, TRAMPOLINE, PAGE_SIZE, (uint64_t)__trampoline, PAGE_R | PAGE_X) < 0) {
@@ -171,9 +174,7 @@ void schedule() {
 
     for(;;) {
         struct process *runnable_process = idle_process;
-
-        // TODO: mod by num available procs instead of PROCS MAX
-        // also check the break if statement i deleted & if we need to remove the current proc pid != running proc pid
+        
         running_idx = running_idx >= PROCS_MAX ? (running_idx % PROCS_MAX) : running_idx;
         printf("running idx: %d\n", running_idx);
 
@@ -202,5 +203,20 @@ void schedule() {
 }
 
 int fork() {
+    // TODO: a lot of these functions PANIC instead of returning an error code and continuing
+    // need to change that so the kernel can keep going if a minor function errors out
     struct process *child_proc = create_process(NULL, 0);
+
+    // TODO: check if this pt_sz is correct
+    copy_user_pages(running_process->page_table, child_proc->page_table, running_process->pt_sz);
+    child_proc->pt_sz = running_process->pt_sz;
+
+    *(running_process->trapframe) = *(child_proc->trapframe);
+    child_proc->trapframe->a0 = 0; // return 0 in child proc
+
+    // TODO: add parent field to process and add child_proc parent to the running process
+
+    child_proc->state = PROC_RUNNABLE;
+
+    return child_proc->pid;
 }

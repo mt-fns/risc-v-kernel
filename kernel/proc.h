@@ -2,6 +2,7 @@
 #include "defs.h"
 #include "memlayout.h"
 #include "memory.h"
+#include "types.h"
 #include "vm.h"
 
 #define PROCS_MAX 8
@@ -15,6 +16,7 @@ struct process {
     int state;           // PROC_UNUSED or PROC_RUNNABLE
     vaddr_t sp;          
     uint64_t *page_table;
+    size_t pt_sz;  // size of address space in page table
     uint8_t stack[8192]; // kernel stack
     struct trap_frame *trapframe;
 };
