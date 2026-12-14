@@ -1,7 +1,5 @@
 #include "proc.h"
 #include "defs.h"
-#include <stdint.h>
-
 
 // all processes
 struct process processes[PROCS_MAX];
@@ -152,7 +150,8 @@ struct process *create_process(const void *image, size_t image_size) {
     proc->state = PROC_RUNNABLE;
     proc->sp = (uint64_t) sp;
     proc->page_table = page_table;
-
+    proc->parent_pid = 0;
+    
     return proc;
 }
 
@@ -202,6 +201,7 @@ void schedule() {
     }
 }
 
+
 int fork() {
     // TODO: a lot of these functions PANIC instead of returning an error code and continuing
     // need to change that so the kernel can keep going if a minor function errors out
@@ -211,12 +211,12 @@ int fork() {
     copy_user_pages(running_process->page_table, child_proc->page_table, running_process->pt_sz);
     child_proc->pt_sz = running_process->pt_sz;
 
-    *(running_process->trapframe) = *(child_proc->trapframe);
+    // TODO: check if sp is set correctly cause we reset it here to the parent's
+    // whereas the child sp has not been changed
+    *(child_proc->trapframe) = *(running_process->trapframe);
     child_proc->trapframe->a0 = 0; // return 0 in child proc
-
-    // TODO: add parent field to process and add child_proc parent to the running process
+    child_proc->parent_pid = running_process->pid;
 
     child_proc->state = PROC_RUNNABLE;
-
     return child_proc->pid;
 }

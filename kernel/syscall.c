@@ -27,7 +27,7 @@ void handle_syscall(struct trap_frame *f) {
             PANIC("unreachable");
             break;
         }
-    case SYS_FORK:
+    case SYS_fork:
         fork();
         break;
     default:
