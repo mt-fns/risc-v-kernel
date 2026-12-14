@@ -8,6 +8,7 @@ paddr_t alloc_pages(uint32_t n);
 uint64_t walk(uint64_t *pagetable, vaddr_t vaddr, int should_alloc);
 uint64_t walkaddr(uint64_t *pagetable, vaddr_t vaddr);
 int map_pages(uint64_t *pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm);
+void copy_user_pages(uint64_t *from, uint64_t *to, size_t size);
 
 const char *selftest_current = "(none)";
 
@@ -95,6 +96,118 @@ static void test_map_pages(void) {
     kfree(l0);
     kfree(l1);
     kfree(root);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// returns 1 if vaddr has a valid leaf PTE in pagetable without allocating anything
+static int test_is_mapped(uint64_t *pagetable, vaddr_t vaddr) {
+    uint64_t *pte = (uint64_t *) walk(pagetable, vaddr, 0);
+    return pte != 0 && (*pte & PAGE_V) != 0;
+}
+
+static void test_free_pagetable(uint64_t *pt, int level, int free_leaves) {
+    for (int i = 0; i < 512; i++) {
+        uint64_t pte = pt[i];
+        if ((pte & PAGE_V) == 0)
+            continue;
+        if (level > 0)
+            test_free_pagetable((uint64_t *) PTE2PA(pte), level - 1, free_leaves);
+        else if (free_leaves)
+            kfree((void *) PTE2PA(pte));
+    }
+    kfree(pt);
+}
+
+static uint8_t test_pattern(uint64_t page, uint64_t byte) {
+    return (uint8_t) (page * 37 + byte * 7 + 1);
+}
+
+static void test_copy_user_pages(void) {
+    const uint64_t npages = 4;
+    const uint64_t hole = 2;
+    const int perms[5] = {
+        PAGE_R | PAGE_W | PAGE_U,
+        PAGE_R | PAGE_X | PAGE_U,
+        0,
+        PAGE_R | PAGE_U,
+        PAGE_R | PAGE_W | PAGE_U,
+    };
+
+    uint64_t before = knumfree();
+
+    uint64_t *from = (uint64_t *) kalloc();
+    uint64_t *to = (uint64_t *) kalloc();
+    TEST_ASSERT(from != 0 && to != 0);
+
+    paddr_t src[5] = {0};
+    for (uint64_t i = 0; i <= npages; i++) {
+        if (i == hole)
+            continue;
+        src[i] = (paddr_t) kalloc();
+        TEST_ASSERT(src[i] != 0);
+
+        uint8_t *p = (uint8_t *) src[i];
+        for (uint64_t j = 0; j < PAGE_SIZE; j++)
+            p[j] = test_pattern(i, j);
+
+        TEST_ASSERT(map_page(from, USER_BASE + i * PAGE_SIZE, src[i], perms[i]) != 0);
+    }
+
+    uint64_t from_ptes[5] = {0};
+    for (uint64_t i = 0; i <= npages; i++) {
+        if (i != hole)
+            from_ptes[i] = *(uint64_t *) walk(from, USER_BASE + i * PAGE_SIZE, 0);
+    }
+
+    uint64_t before_copy = knumfree();
+    copy_user_pages(from, to, npages * PAGE_SIZE);
+
+    TEST_ASSERT(knumfree() == before_copy - 3 - 2);
+
+    paddr_t dst[5] = {0};
+    for (uint64_t i = 0; i < npages; i++) {
+        vaddr_t va = USER_BASE + i * PAGE_SIZE;
+
+        if (i == hole) {
+            TEST_ASSERT(!test_is_mapped(to, va));
+            continue;
+        }
+
+        TEST_ASSERT(test_is_mapped(to, va));
+        uint64_t to_pte = *(uint64_t *) walk(to, va, 0);
+        uint64_t from_pte = *(uint64_t *) walk(from, va, 0);
+
+        TEST_ASSERT(from_pte == from_ptes[i]);
+
+        // same permissions, new physical page
+        TEST_ASSERT(PTE_FLAGS(to_pte) == PTE_FLAGS(from_pte));
+        TEST_ASSERT(PTE_FLAGS(to_pte) == (uint64_t) (perms[i] | PAGE_V));
+
+        dst[i] = PTE2PA(to_pte);
+        TEST_ASSERT(dst[i] != 0);
+        TEST_ASSERT(is_aligned(dst[i], PAGE_SIZE));
+        TEST_ASSERT(dst[i] != src[i]);
+        for (uint64_t k = 0; k < npages; k++)
+            TEST_ASSERT(k == i || dst[i] != dst[k]);
+
+        // identical contents
+        uint8_t *d = (uint8_t *) dst[i];
+        for (uint64_t j = 0; j < PAGE_SIZE; j++)
+            TEST_ASSERT(d[j] == test_pattern(i, j));
+    }
+
+    // nothing past size is copied
+    TEST_ASSERT(!test_is_mapped(to, USER_BASE + npages * PAGE_SIZE));
+    TEST_ASSERT(!test_is_mapped(to, USER_BASE - PAGE_SIZE));
+
+    // copies are independent of the originals in both directions
+    ((uint8_t *) src[0])[0] ^= 0xff;
+    TEST_ASSERT(((uint8_t *) dst[0])[0] == test_pattern(0, 0));
+    ((uint8_t *) dst[1])[PAGE_SIZE - 1] ^= 0xff;
+    TEST_ASSERT(((uint8_t *) src[1])[PAGE_SIZE - 1] == test_pattern(1, PAGE_SIZE - 1));
+
+    test_free_pagetable(to, 2, 1);
+    test_free_pagetable(from, 2, 1);
     TEST_ASSERT(knumfree() == before);
 }
 
@@ -193,6 +306,7 @@ static const struct selftest selftests[] = {
     {"string", test_string},
     {"alloc_pages", test_alloc_pages},
     {"map_pages", test_map_pages},
+    {"copy_user_pages", test_copy_user_pages},
     {"kernel_text_not_writable", test_kernel_text_not_writable},
     {"spinlocks", test_spinlocks},
 };
