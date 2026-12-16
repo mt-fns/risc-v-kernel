@@ -27,9 +27,11 @@ void handle_syscall(struct trap_frame *f) {
             PANIC("unreachable");
             break;
         }
-    case SYS_fork:
-        fork();
-        break;
+    case SYS_fork: {
+            struct process *running_process = current_proc();
+            running_process->trapframe->a0 = fork();
+            break;
+        }
     default:
         PANIC("unexpected syscall number %x\n", f->a3);
         break;
