@@ -487,47 +487,46 @@ static void fork_check_child(struct process *parent, struct process *child,
     TEST_ASSERT(child->sp < (uint64_t) &child->stack[sizeof(child->stack)]);
 }
 
-// // fork through the syscall path: the parent gets the child's pid in a0
-// static void test_sys_fork(void) {
-//     struct process *saved_running = running_process;
-//     uint64_t before = knumfree();
+static void test_sys_fork(void) {
+    struct process *saved_running = running_process;
+    uint64_t before = knumfree();
 
-//     struct process *parent = fork_make_parent();
-//     running_process = parent;
-//     parent->trapframe->a7 = SYS_fork;
+    struct process *parent = fork_make_parent();
+    running_process = parent;
+    parent->trapframe->a7 = SYS_fork;
 
-//     uint64_t parent_tf[TF_NWORDS];
-//     memcpy(parent_tf, parent->trapframe, sizeof(parent_tf));
+    uint64_t parent_tf[TF_NWORDS];
+    memcpy(parent_tf, parent->trapframe, sizeof(parent_tf));
 
-//     handle_syscall(parent->trapframe);
+    handle_syscall(parent->trapframe);
 
-//     int pid = (int) parent->trapframe->a0;
-//     printf("child pid: %d\n", pid);
+    int pid = (int) parent->trapframe->a0;
+    printf("child pid: %d\n", pid);
 
-//     TEST_ASSERT(pid > 0);
-//     TEST_ASSERT(pid != parent->pid);
+    TEST_ASSERT(pid > 0);
+    TEST_ASSERT(pid != parent->pid);
 
-//     // TODO: the syscall handler doesnt have a way to return values rn
-//     // hance this pid is garbage -> gotta change the syscall handler to return the child pid
-//     struct process *child = fork_find_pid(pid);
-//     TEST_ASSERT(child != 0);
-//     TEST_ASSERT(child != parent);
-//     TEST_ASSERT(child->state == PROC_RUNNABLE);
-//     TEST_ASSERT(child->parent_pid == parent->pid);
-//     TEST_ASSERT(child->trapframe->a0 == 0);
-//     TEST_ASSERT(child->trapframe->a7 == SYS_fork);
-//     TEST_ASSERT(child->trapframe->epc == parent_tf[TF_IDX(epc)]);
+    // TODO: the syscall handler doesnt have a way to return values rn
+    // hance this pid is garbage -> gotta change the syscall handler to return the child pid
+    struct process *child = fork_find_pid(pid);
+    TEST_ASSERT(child != 0);
+    TEST_ASSERT(child != parent);
+    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->parent_pid == parent->pid);
+    TEST_ASSERT(child->trapframe->a0 == 0);
+    TEST_ASSERT(child->trapframe->a7 == SYS_fork);
+    TEST_ASSERT(child->trapframe->epc == parent_tf[TF_IDX(epc)]);
 
-//     // a0 is the only parent register the syscall changes
-//     uint64_t *pw = TF_WORDS(parent->trapframe);
-//     for (uint64_t i = 0; i < TF_NWORDS; i++)
-//         TEST_ASSERT(i == TF_IDX(a0) || pw[i] == parent_tf[i]);
+    // a0 is the only parent register the syscall changes
+    uint64_t *pw = TF_WORDS(parent->trapframe);
+    for (uint64_t i = 0; i < TF_NWORDS; i++)
+        TEST_ASSERT(i == TF_IDX(a0) || pw[i] == parent_tf[i]);
 
-//     running_process = saved_running;
-//     fork_release(child);
-//     fork_release(parent);
-//     TEST_ASSERT(knumfree() == before);
-// }
+    running_process = saved_running;
+    fork_release(child);
+    fork_release(parent);
+    TEST_ASSERT(knumfree() == before);
+}
 
 static void test_fork(void) {
     struct process *saved_running = running_process;
@@ -599,8 +598,7 @@ static const struct selftest selftests[] = {
     {"kernel_text_not_writable", test_kernel_text_not_writable},
     {"spinlocks", test_spinlocks},
     {"fork", test_fork},
-    // TODO: reinstate this test
-    // {"sys_fork", test_sys_fork},
+    {"sys_fork", test_sys_fork},
 };
 
 void run_selftests(void) {
