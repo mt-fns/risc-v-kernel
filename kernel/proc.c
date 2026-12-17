@@ -234,3 +234,19 @@ void sleep() {
         yield();
     }
 }
+
+void wakeup(void *chan) {
+    if (chan == 0) {
+        return;
+    }
+
+    for (int i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].chan == chan) {
+            processes[i].chan = 0;
+
+            if (processes[i].state == SLEEPING) {
+                processes[i].state = RUNNABLE;
+            }
+        }
+    }
+}
