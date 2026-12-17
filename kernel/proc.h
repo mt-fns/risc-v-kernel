@@ -6,15 +6,18 @@
 #include "vm.h"
 
 #define PROCS_MAX 8
-#define PROC_UNUSED 0
-#define PROC_RUNNABLE 1
-#define PROC_EXITED   2
+// #define PROC_UNUSED 0
+// #define PROC_RUNNABLE 1
+// #define PROC_EXITED   2
+
+enum process_state { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
 struct process {
     // process states
     int pid;
-    int state;           // PROC_UNUSED or PROC_RUNNABLE
-    int parent_pid;
+    process_state state;
+    int parent_pid; // zero if process doesnt have a parent
+    void *chan; // channel that this process is waiting on or zero
     vaddr_t sp;          
     uint64_t *page_table;
     size_t pt_sz;  // size of address space in page table

@@ -64,7 +64,7 @@ struct process *create_process(const void *image, size_t image_size) {
     struct process *proc = NULL;
     int i;
     for (i = 0; i < PROCS_MAX; i++) {
-        if (processes[i].state == PROC_UNUSED) {
+        if (processes[i].state == UNUSED) {
             proc = &processes[i];
             break;
         }
@@ -147,7 +147,8 @@ struct process *create_process(const void *image, size_t image_size) {
     proc->pid = i + 1;
     printf("pid: %d\n", proc->pid);
 
-    proc->state = PROC_RUNNABLE;
+    proc->chan = 0;
+    proc->state = RUNNABLE;
     proc->sp = (uint64_t) sp;
     proc->page_table = page_table;
     proc->parent_pid = 0;
@@ -180,7 +181,7 @@ void schedule() {
 
         for (int i = running_idx; i < PROCS_MAX; i++) {
             // note: pid 0 is the idle process which is not runnable
-            if (processes[i].state == PROC_RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
+            if (processes[i].state == RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
                 running_idx = i;
                 runnable_process = &processes[i];
                 break;
@@ -201,6 +202,10 @@ void schedule() {
     }
 }
 
+void sleep() {
+
+}
+
 
 int fork() {
     // TODO: a lot of these functions PANIC instead of returning an error code and continuing
@@ -217,6 +222,6 @@ int fork() {
     child_proc->trapframe->a0 = 0; // return 0 in child proc
     child_proc->parent_pid = running_process->pid;
 
-    child_proc->state = PROC_RUNNABLE;
+    child_proc->state = RUNNABLE;
     return child_proc->pid;
 }
