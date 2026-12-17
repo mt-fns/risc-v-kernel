@@ -202,6 +202,8 @@ void schedule() {
     }
 }
 
+
+// TODO: add proper locking to all the functions below (p lock, wait lock)
 int fork() {
     // TODO: a lot of these functions PANIC instead of returning an error code and continuing
     // need to change that so the kernel can keep going if a minor function errors out
@@ -249,4 +251,27 @@ void wakeup(void *chan) {
             }
         }
     }
+}
+
+int wait() {
+    int parent_pid = running_process->pid;
+    int found_children = 0;
+
+    for (int i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].parent_pid && processes[i].parent_pid == parent_pid) {
+            found_children = 1;
+            if (processes[i].state == ZOMBIE) {
+                // TODO: add copyout child exit status && cleanup child process
+                processes[i].parent_pid = 0;
+                return processes[i].pid;
+            }
+        }
+    }
+
+    if (!found_children) {
+        return -1;
+    }
+
+    prepare_sleep(running_process);
+    sleep();
 }
