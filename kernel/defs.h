@@ -27,6 +27,7 @@ void copy_user_pages(pagetable_t from, pagetable_t to, size_t size);
 int fork();
 void prepare_sleep(void* chan);
 void sleep();
+void wakeup(void *chan) ;
 
 // sbi.c
 void putchar(char ch);
