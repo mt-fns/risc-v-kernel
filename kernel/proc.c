@@ -202,11 +202,6 @@ void schedule() {
     }
 }
 
-void sleep() {
-
-}
-
-
 int fork() {
     // TODO: a lot of these functions PANIC instead of returning an error code and continuing
     // need to change that so the kernel can keep going if a minor function errors out
@@ -224,4 +219,18 @@ int fork() {
 
     child_proc->state = RUNNABLE;
     return child_proc->pid;
+}
+
+void prepare_sleep(void* chan) {
+    if (chan == 0) {
+        return;
+    }
+    running_process->chan = chan;
+}
+
+void sleep() {
+    if (running_process->chan != 0) {
+        running_process->state = SLEEPING;
+        yield();
+    }
 }
