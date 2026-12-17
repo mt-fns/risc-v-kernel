@@ -372,14 +372,14 @@ static void fork_release(struct process *p) {
     p->pt_sz = 0;
     p->pid = 0;
     p->parent_pid = 0;
-    p->state = PROC_UNUSED;
+    p->state = UNUSED;
 }
 
 // the one live process with this pid, or 0
 static struct process *fork_find_pid(int pid) {
     struct process *found = 0;
     for (int i = 0; i < PROCS_MAX; i++) {
-        if (processes[i].state != PROC_UNUSED && processes[i].pid == pid) {
+        if (processes[i].state != UNUSED && processes[i].pid == pid) {
             TEST_ASSERT(found == 0);    // pids are unique
             found = &processes[i];
         }
@@ -407,7 +407,7 @@ static struct process *fork_make_parent(void) {
 static void fork_check_child(struct process *parent, struct process *child,
                              const uint64_t *parent_tf) {
     TEST_ASSERT(child != 0 && child != parent);
-    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->state == RUNNABLE);
     TEST_ASSERT(child->pid > 0 && child->pid != parent->pid);
     TEST_ASSERT(child->parent_pid == parent->pid);
 
@@ -511,7 +511,7 @@ static void test_sys_fork(void) {
     struct process *child = fork_find_pid(pid);
     TEST_ASSERT(child != 0);
     TEST_ASSERT(child != parent);
-    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->state == RUNNABLE);
     TEST_ASSERT(child->parent_pid == parent->pid);
     TEST_ASSERT(child->trapframe->a0 == 0);
     TEST_ASSERT(child->trapframe->a7 == SYS_fork);
@@ -554,7 +554,7 @@ static void test_fork(void) {
 
     // fork doesn't switch away from the caller or remap the caller's pages
     TEST_ASSERT(running_process == parent);
-    TEST_ASSERT(parent->state == PROC_RUNNABLE);
+    TEST_ASSERT(parent->state == RUNNABLE);
     for (uint64_t i = 0; i < FORK_NPAGES; i++)
         TEST_ASSERT(*fork_leaf_pte(parent->page_table, USER_BASE + i * PAGE_SIZE) == parent_ptes[i]);
 
@@ -579,7 +579,7 @@ static void test_fork(void) {
     TEST_ASSERT(used == fork_pages_of(grandchild));
 
     // the first child is still intact after forking again
-    TEST_ASSERT(child->state == PROC_RUNNABLE);
+    TEST_ASSERT(child->state == RUNNABLE);
     TEST_ASSERT(child->parent_pid == parent->pid);
 
     running_process = saved_running;
