@@ -1,5 +1,6 @@
 #include "proc.h"
 #include "defs.h"
+#include "memlayout.h"
 #include "types.h"
 
 // all processes
@@ -238,17 +239,18 @@ void schedule() {
 //   uvmfree(pagetable, sz);
 // }
 
-
-void free_process_pagetable(pagetable_t pt) {
-    
+void free_process_pagetable(pagetable_t pt, uint64_t size) {
+    unmap_pages(pt, TRAMPOLINE, 1, 0);
+    unmap_pages(pt, TRAPFRAME, 1, 0);
+    free_pages(pt, size);
 }
 
 void free_process(struct process *p) {
     if (p->trapframe)
         kfree((void *)p->trapframe);
-    // TODO: free PT
-    // if (p->page_table) 
-
+    if (p->page_table) 
+        free_process_pagetable(p->page_table, p->pt_sz);
+    p->trapframe = 0;
     p->page_table = 0;
     p->pt_sz = 0;
     p->pid = 0;
@@ -311,12 +313,15 @@ int wait() {
     int found_children = 0;
 
     for (int i = 0; i < PROCS_MAX; i++) {
-        if (processes[i].parent_pid && processes[i].parent_pid == parent_pid) {
+        struct process *child_proc = &processes[i];
+
+        if (child_proc->parent_pid && child_proc->parent_pid == parent_pid) {
             found_children = 1;
-            if (processes[i].state == ZOMBIE) {
-                // TODO: add copyout child exit status && cleanup child process
-                processes[i].parent_pid = 0;
-                return processes[i].pid;
+            if (child_proc->state == ZOMBIE) {
+                // TODO: add copyout child exit status
+                child_proc->parent_pid = 0;
+                free_process(child_proc);
+                return child_proc->pid;
             }
         }
     }
@@ -325,6 +330,7 @@ int wait() {
         return -1;
     }
 
+    // children are still running
     prepare_sleep(running_process);
     sleep();
 }

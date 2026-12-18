@@ -50,6 +50,9 @@ uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr);
 uint64_t map_page(pagetable_t pagetable, vaddr_t vaddr, paddr_t paddr, uint32_t flags);
 int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr, int perm);
 void kernel_enable_paging(void);
+void unmap_pages(pagetable_t pt, vaddr_t vaddr, uint64_t npages, int should_free);
+void free_pages(pagetable_t pt, uint64_t size);
+void freewalk(pagetable_t pt);
 
 // spinlock.c
 void init_lock(struct spinlock *lock);
