@@ -173,6 +173,14 @@ void freewalk(pagetable_t pt) {
   kfree((void *)pt);
 }
 
+// Free user mem + page table pages
+void free_pages(pagetable_t pt, uint64_t size)
+{
+  if (size > 0)
+    unmap_pages(pt, 0, align_up(size, PAGE_SIZE) / PAGE_SIZE, 1);
+  freewalk(pt);
+}
+
 // Copies over user pages from one PT to another with the same permissions + vaddr.
 // Allocates new physical pages in the 'to' PT with the same contents as the pages mapped in 'from'.
 void copy_user_pages(pagetable_t from, pagetable_t to, size_t size) {
