@@ -153,7 +153,7 @@ struct process *create_process(const void *image, size_t image_size) {
     proc->state = RUNNABLE;
     proc->sp = (uint64_t) sp;
     proc->page_table = page_table;
-    proc->parent_pid = 0;
+    proc->parent = 0;
     
     return proc;
 }
@@ -204,41 +204,6 @@ void schedule() {
     }
 }
 
-
-// void
-// proc_freepagetable(pagetable_t pagetable, uint64 sz)
-// {
-//   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-//   uvmunmap(pagetable, TRAPFRAME, 1, 0);
-//   uvmfree(pagetable, sz);
-// }
-
-// static void
-// freeproc(struct proc *p)
-// {
-//   if (p->trapframe)
-//     kfree((void *)p->trapframe);
-//   p->trapframe = 0;
-//   if (p->pagetable)
-//     proc_freepagetable(p->pagetable, p->sz);
-//   p->pagetable = 0;
-//   p->sz = 0;
-//   p->pid = 0;
-//   p->name[0] = 0;
-//   p->chan = 0;
-//   p->killed = 0;
-//   p->xstate = 0;
-//   p->state = UNUSED;
-// }
-
-// void
-// proc_freepagetable(pagetable_t pagetable, uint64 sz)
-// {
-//   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
-//   uvmunmap(pagetable, TRAPFRAME, 1, 0);
-//   uvmfree(pagetable, sz);
-// }
-
 void free_process_pagetable(pagetable_t pt, uint64_t size) {
     unmap_pages(pt, TRAMPOLINE, 1, 0);
     unmap_pages(pt, TRAPFRAME, 1, 0);
@@ -272,7 +237,7 @@ int fork() {
     // whereas the child sp has not been changed
     *(child_proc->trapframe) = *(running_process->trapframe);
     child_proc->trapframe->a0 = 0; // return 0 in child proc
-    child_proc->parent_pid = running_process->pid;
+    child_proc->parent = running_process;
 
     child_proc->state = RUNNABLE;
     return child_proc->pid;
@@ -315,11 +280,11 @@ int wait() {
     for (int i = 0; i < PROCS_MAX; i++) {
         struct process *child_proc = &processes[i];
 
-        if (child_proc->parent_pid && child_proc->parent_pid == parent_pid) {
+        if (child_proc->parent && child_proc->parent->pid == parent_pid) {
             found_children = 1;
             if (child_proc->state == ZOMBIE) {
                 // TODO: add copyout child exit status
-                child_proc->parent_pid = 0;
+                child_proc->parent = 0;
                 free_process(child_proc);
                 return child_proc->pid;
             }
@@ -333,4 +298,15 @@ int wait() {
     // children are still running
     prepare_sleep(running_process);
     sleep();
+}
+
+void exit() {
+    running_process->state = ZOMBIE;
+
+    // TODO: when we have an init process check that we're not exiting from it 
+    // and reparent any children of the exitting process to the init process
+    // TODO: add and set exit status of the process
+    wakeup(running_process->parent);
+    yield();
+    PANIC("zombie exit");
 }

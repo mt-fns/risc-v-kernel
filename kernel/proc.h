@@ -16,7 +16,7 @@ struct process {
     // process states
     int pid;
     process_state state;
-    int parent_pid; // zero if process doesnt have a parent
+    struct process *parent; // zero if process doesnt have a parent
     void *chan; // channel that this process is waiting on or zero
     vaddr_t sp;          
     uint64_t *page_table;
