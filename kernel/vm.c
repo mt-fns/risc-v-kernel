@@ -129,6 +129,16 @@ int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr
     return 0;
 }
 
+// void unmap_pages(pagetable_t pt, vaddr_t vaddr, uint64_t npages, int should_free) {
+//     if (!is_aligned(vaddr, PAGE_SIZE)) {
+//         PANIC("unmap_pages unaligned vaddr: %x", vaddr);
+//     }
+
+//     for (uint64_t va = vaddr; va < (vaddr + PAGE_SIZE*npages); va += PAGE_SIZE) {
+
+//     }
+// }
+
 // Copies over user pages from one PT to another with the same permissions + vaddr.
 // Allocates new physical pages in the 'to' PT with the same contents as the pages mapped in 'from'.
 void copy_user_pages(pagetable_t from, pagetable_t to, size_t size) {

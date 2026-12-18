@@ -1,5 +1,6 @@
 #include "proc.h"
 #include "defs.h"
+#include "types.h"
 
 // all processes
 struct process processes[PROCS_MAX];
@@ -202,6 +203,58 @@ void schedule() {
     }
 }
 
+
+// void
+// proc_freepagetable(pagetable_t pagetable, uint64 sz)
+// {
+//   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+//   uvmunmap(pagetable, TRAPFRAME, 1, 0);
+//   uvmfree(pagetable, sz);
+// }
+
+// static void
+// freeproc(struct proc *p)
+// {
+//   if (p->trapframe)
+//     kfree((void *)p->trapframe);
+//   p->trapframe = 0;
+//   if (p->pagetable)
+//     proc_freepagetable(p->pagetable, p->sz);
+//   p->pagetable = 0;
+//   p->sz = 0;
+//   p->pid = 0;
+//   p->name[0] = 0;
+//   p->chan = 0;
+//   p->killed = 0;
+//   p->xstate = 0;
+//   p->state = UNUSED;
+// }
+
+// void
+// proc_freepagetable(pagetable_t pagetable, uint64 sz)
+// {
+//   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+//   uvmunmap(pagetable, TRAPFRAME, 1, 0);
+//   uvmfree(pagetable, sz);
+// }
+
+
+void free_process_pagetable(pagetable_t pt) {
+    
+}
+
+void free_process(struct process *p) {
+    if (p->trapframe)
+        kfree((void *)p->trapframe);
+    // TODO: free PT
+    // if (p->page_table) 
+
+    p->page_table = 0;
+    p->pt_sz = 0;
+    p->pid = 0;
+    p->chan = 0;
+    p->state = UNUSED;
+}
 
 // TODO: add proper locking to all the functions below (p lock, wait lock)
 int fork() {
