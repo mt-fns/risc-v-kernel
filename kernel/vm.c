@@ -14,6 +14,7 @@ uint64_t read_satp()
   return x;
 }
 
+// Taken from Xv6
 // Returns the address of the PTE that corresponds to vaddr
 // if this PTE has not yet been allocated & should_alloc is set, allocates a PTE for the vaddr
 // if should_alloc is not set and PTE has not been allocated, return 0
@@ -53,6 +54,7 @@ uint64_t walk(pagetable_t pagetable, vaddr_t vaddr, int should_alloc) {
     return (uint64_t) &table0[vpn0];
 }
 
+// Taken from Xv6
 // Look up paddr corresponding to vaddr in pagetable
 // Returns 0 if not mapped
 uint64_t walkaddr(pagetable_t pagetable, vaddr_t vaddr) {
@@ -129,15 +131,47 @@ int map_pages(pagetable_t pagetable, vaddr_t vaddr, uint64_t size, paddr_t paddr
     return 0;
 }
 
-// void unmap_pages(pagetable_t pt, vaddr_t vaddr, uint64_t npages, int should_free) {
-//     if (!is_aligned(vaddr, PAGE_SIZE)) {
-//         PANIC("unmap_pages unaligned vaddr: %x", vaddr);
-//     }
+// Unmaps npages number of pages from pt starting from addr 'vaddr'
+// Optionally free the physical page as well
+void unmap_pages(pagetable_t pt, vaddr_t vaddr, uint64_t npages, int should_free) {
+    if (!is_aligned(vaddr, PAGE_SIZE)) {
+        PANIC("unmap_pages unaligned vaddr: %x", vaddr);
+    }
 
-//     for (uint64_t va = vaddr; va < (vaddr + PAGE_SIZE*npages); va += PAGE_SIZE) {
+    for (uint64_t va = vaddr; va < (vaddr + PAGE_SIZE * npages); va += PAGE_SIZE) {
+        uint64_t *pte_addr;
+        // check if pte exists & is valid
+        if ((pte_addr = (uint64_t *) walk(pt, va, 0)) == 0) 
+            continue; // pte not found
+        if ((*pte_addr & PAGE_V) == 0)
+            continue; // physical page not allocated
 
-//     }
-// }
+        if(should_free) {
+            paddr_t pa = (paddr_t) PTE2PA(*pte_addr);
+            kfree((void *)pa);
+        }
+        *pte_addr = 0;
+    }
+}
+
+// Taken from Xv6
+// Free page table pages
+// The leaf mappings of the page table must already be removed
+void freewalk(pagetable_t pt) {
+// there are 2^9 = 512 PTEs in a page table.
+  for (int i = 0; i < 512; i++) {
+    uint64_t pte = pt[i];
+    if ((pte & PAGE_V) && (pte & (PAGE_R | PAGE_W | PAGE_X)) == 0) {
+      // this PTE points to a lower-level page table.
+      uint64_t child = PTE2PA(pte);
+      freewalk((pagetable_t)child);
+      pt[i] = 0;
+    } else if (pte & PAGE_V) {
+      PANIC("freewalk: leaf");
+    }
+  }
+  kfree((void *)pt);
+}
 
 // Copies over user pages from one PT to another with the same permissions + vaddr.
 // Allocates new physical pages in the 'to' PT with the same contents as the pages mapped in 'from'.
