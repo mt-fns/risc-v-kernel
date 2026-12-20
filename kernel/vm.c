@@ -246,3 +246,47 @@ void kernel_enable_paging() {
         : [satp] "r" (SATP_SV39 | ((uint64_t)kernel_pagetable / PAGE_SIZE))
     );
 }
+
+// Shrink user pages from 'oldsz' to 'newsz'
+// Returns newsz or 0 on failure
+uint64_t shrink_user_pages(pagetable_t pt, uint64_t oldsz, uint64_t newsz) {
+    if (newsz >= oldsz)
+        return oldsz;
+
+    if (align_up(newsz, PAGE_SIZE) < align_up(oldsz, PAGE_SIZE)) {
+        int npages = (align_up(oldsz, PAGE_SIZE) - align_up(newsz, PAGE_SIZE)) / PAGE_SIZE;
+        unmap_pages(pt, align_up(newsz, PAGE_SIZE), npages, 1);
+    }
+
+    return newsz;
+}
+
+// Grow user pages from 'oldsz' to 'newsz'
+// Returns newsz or 0 on failure
+uint64_t grow_user_pages(pagetable_t pt, uint64_t oldsz, uint64_t newsz, int perm) {
+    char *mem;
+    uint64_t a;
+
+    if (newsz < oldsz) {
+        return oldsz;
+    }
+
+    oldsz = align_up(oldsz, PAGE_SIZE);
+    for (a = oldsz; a < newsz; a += PAGE_SIZE) {
+        mem = kalloc();
+        if (mem == 0) {
+            shrink_user_pages(pt, a, oldsz);
+            return 0;
+        }
+        memset(mem, 0, PAGE_SIZE);
+        if (map_pages(pt, a, PAGE_SIZE, (uint64_t)mem, PAGE_R | PAGE_U |perm) != 0) {
+            kfree(mem);
+            shrink_user_pages(pt, a, oldsz);
+            return 0;
+        }
+    }
+
+    return newsz;
+}
+
+
