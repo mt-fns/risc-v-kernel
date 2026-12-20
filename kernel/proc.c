@@ -2,6 +2,11 @@
 #include "defs.h"
 #include "memlayout.h"
 #include "types.h"
+#include <string.h>
+
+// embedded ELFs
+extern char _binary_shell_bin_start[], _binary_shell_bin_size[], _binary_shell_bin_end[];
+extern char _binary_cat_bin_start[], _binary_cat_bin_size[], _binary_cat_bin_end[];
 
 // all processes
 struct process processes[PROCS_MAX];
@@ -13,6 +18,9 @@ struct process *running_process;
 // scheduler process that yield switches to
 // we really only need the sp here
 struct process scheduler;
+
+// list of embedded elf files for user level programs
+struct proc_binary proc_binaries[] = {{"/shell", _binary_shell_bin_start, _binary_shell_bin_end}, {"/cat", _binary_cat_bin_start, _binary_cat_bin_end}};
 
 __attribute__((naked)) void switch_context(uint64_t *prev_sp,
                                            uint64_t *next_sp) {
@@ -309,4 +317,50 @@ void exit() {
     wakeup(running_process->parent);
     yield();
     PANIC("zombie exit");
+}
+
+// Search proc_binaries for a binary with name 'path'.
+// Return -1 if not found
+int find_proc_bin(char *path, struct proc_binary **proc_bin) {
+    int n_bins = sizeof(proc_binaries) / sizeof(struct proc_binary);
+
+    for (int i = 0; i < n_bins; i++) {
+        if (strcmp(proc_binaries[i].name, path) == 0) {
+            *proc_bin = &proc_binaries[i];
+            return 0;
+        }
+    }
+
+    return -1;
+}
+
+// Read elf header from binary contained in 'path'
+// Return -1 on failure
+int read_elf(char *path, struct elf_header *elf) {
+    struct proc_binary *bin;
+    int res;
+
+    if ((res = find_proc_bin(path, &bin)) < 0) {
+        return res;
+    }
+
+   memcpy((void *)elf, bin->start, sizeof(*elf));
+   return res;
+}
+
+
+// TODO: page table cleanup on failure
+int exec(char *path, char **argv) {
+    struct elf_header elf;
+    pagetable_t proc_pt;
+
+    read_elf(path, &elf);
+
+    // not an ELF file
+    if (elf.magic != ELF_MAGIC)
+        return -1;
+    
+    for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof())
+
+    // read elf header bytes from ELF
 }
