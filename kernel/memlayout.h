@@ -11,7 +11,9 @@ extern char __free_ram[], __free_ram_end[]; // physical pages for kalloc
 
 // this is the start address of our user application
 #define USER_BASE 0x1000000
+// num pages to be allocated for user stack
 
+#define USER_STACK 1
 // trap frame and trampoline pages
 // taken from xv6
 // one beyond the highest possible virtual address.
