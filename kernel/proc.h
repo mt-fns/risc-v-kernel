@@ -4,13 +4,17 @@
 #include "memory.h"
 #include "types.h"
 #include "vm.h"
+#include "elf.h"
 
 #define PROCS_MAX 8
-// #define PROC_UNUSED 0
-// #define PROC_RUNNABLE 1
-// #define PROC_EXITED   2
 
 enum process_state { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
+
+struct proc_binary {
+    char *name;
+    char *start;
+    char *end;
+};
 
 struct process {
     // process states
