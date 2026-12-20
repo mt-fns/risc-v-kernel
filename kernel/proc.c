@@ -3,6 +3,7 @@
 #include "memlayout.h"
 #include "memory.h"
 #include "types.h"
+#include "vm.h"
 #include <string.h>
 
 // embedded ELFs
@@ -335,14 +336,50 @@ int find_proc_bin(char *path, struct proc_binary **proc_bin) {
     return -1;
 }
 
+// Translate ELF permissions to PTE permissions
+int flag_to_perms(int flags) {
+    int perm = 0;
+    if (flags & 0x1)
+        perm = PAGE_X;
+    if (flags & 0x2)
+        perm |= PAGE_W;
+    return perm;
+}
+
+int loadseg(pagetable_t pt, vaddr_t va, struct proc_binary *bin, uint32_t offset, uint32_t size) {
+    uint32_t n;
+    uint64_t pa;
+
+    for (uint32_t i; i < size; i += PAGE_SIZE) {
+        pa = walkaddr(pt, va);
+        if (pa == 0)
+            PANIC("loadseg: address should exist");
+
+        if (size - i < PAGE_SIZE) {
+            n = size - i;
+        } else {
+            n = PAGE_SIZE;
+        }
+
+        memcpy((void *)pa, (bin->start + offset + i),  n);
+    }
+
+    return 0;
+}
+
 // TODO: page table cleanup on failure
-int exec(char *path, char **argv) {
+// TODO: pass in argv to the running program
+int exec(char *path) {
     struct proc_binary *bin;
     struct elf_header elf;
     struct prog_header ph;
-    pagetable_t proc_pt = running_process->page_table;
+
+    // TODO: allocate new pt
+    pagetable_t proc_pt = 0;
+    pagetable_t old_pt = running_process->page_table;
     int res;
     uint64_t sz = 0;
+    uint64_t sp = 0;
 
     // find and read elf header from the binary of this program
     if ((res = find_proc_bin(path, &bin)) < 0) {
@@ -355,6 +392,7 @@ int exec(char *path, char **argv) {
         return -1;
     
     for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof(ph)) {
+        // load program header from elf header offset
         memcpy((void *)&ph, (bin->start + off), sizeof(ph));
 
         if (ph.type != ELF_PROG_LOAD)
@@ -367,13 +405,30 @@ int exec(char *path, char **argv) {
             return -1;
 
         uint64_t sz1;
-        if ((sz1 = uvmalloc(proc_pt, sz, ph.vaddr + ph.memsz,
-                            flags2perm(ph.flags))) == 0)
-            goto bad;
+        if ((sz1 = grow_user_pages(proc_pt, sz, ph.vaddr + ph.memsz,
+                            flag_to_perms(ph.flags))) == 0)
+            return -1;
         sz = sz1;
-        if (loadseg(proc_pt, ph.vaddr, ip, ph.off, ph.filesz) < 0)
-        goto bad;
+
+        // load segments from the offset in the program header
+        if (loadseg(proc_pt, ph.vaddr, bin, ph.off, ph.filesz) < 0)
+            return -1;
     }
+
+    // allocate proc stack + empty page right below the process's stack 
+    // so that it cannot exceed more than what its allocated
+    uint64_t oldsz = running_process->pt_sz;
+    sz = align_up(sz, PAGE_SIZE);
+
+    uint64_t sz1;
+    if ((sz1 = grow_user_pages(proc_pt, sz, sz + (USER_STACK + 1) * PAGE_SIZE, PAGE_W) == 0)) {
+        return -1;
+    }
+    sz = sz1;   
+    clear_user_page(proc_pt, sz - (USER_STACK + 1) * PAGE_SIZE);
+    sp = sz;
+    
+    old_pt = running_process->page_table;
 
     // read elf header bytes from ELF
 }

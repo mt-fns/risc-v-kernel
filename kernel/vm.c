@@ -289,4 +289,13 @@ uint64_t grow_user_pages(pagetable_t pt, uint64_t oldsz, uint64_t newsz, int per
     return newsz;
 }
 
+// Clears PTE corresponding to 'va' of its user permission bit
+void clear_user_page(pagetable_t pt, vaddr_t va) {
+    uint64_t *pte;
+
+    pte = (uint64_t *) walk(pt, va, 0);
+    if (pte == 0)
+        PANIC("clear_user_page");
+    *pte &= ~PAGE_U;
+}
 
