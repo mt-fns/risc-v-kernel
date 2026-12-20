@@ -1,6 +1,7 @@
 #include "proc.h"
 #include "defs.h"
 #include "memlayout.h"
+#include "memory.h"
 #include "types.h"
 #include <string.h>
 
@@ -334,33 +335,45 @@ int find_proc_bin(char *path, struct proc_binary **proc_bin) {
     return -1;
 }
 
-// Read elf header from binary contained in 'path'
-// Return -1 on failure
-int read_elf(char *path, struct elf_header *elf) {
+// TODO: page table cleanup on failure
+int exec(char *path, char **argv) {
     struct proc_binary *bin;
+    struct elf_header elf;
+    struct prog_header ph;
+    pagetable_t proc_pt = running_process->page_table;
     int res;
+    uint64_t sz = 0;
 
+    // find and read elf header from the binary of this program
     if ((res = find_proc_bin(path, &bin)) < 0) {
         return res;
     }
-
-   memcpy((void *)elf, bin->start, sizeof(*elf));
-   return res;
-}
-
-
-// TODO: page table cleanup on failure
-int exec(char *path, char **argv) {
-    struct elf_header elf;
-    pagetable_t proc_pt;
-
-    read_elf(path, &elf);
+    memcpy((void *)&elf, bin->start, sizeof(elf));
 
     // not an ELF file
     if (elf.magic != ELF_MAGIC)
         return -1;
     
-    for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof())
+    for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof(ph)) {
+        memcpy((void *)&ph, (bin->start + off), sizeof(ph));
+
+        if (ph.type != ELF_PROG_LOAD)
+            continue;
+        if (ph.memsz < ph.filesz)
+            return -1;
+        if (ph.vaddr + ph.memsz < ph.vaddr)
+            return -1;
+        if (ph.vaddr % PAGE_SIZE != 0)
+            return -1;
+
+        uint64_t sz1;
+        if ((sz1 = uvmalloc(proc_pt, sz, ph.vaddr + ph.memsz,
+                            flags2perm(ph.flags))) == 0)
+            goto bad;
+        sz = sz1;
+        if (loadseg(proc_pt, ph.vaddr, ip, ph.off, ph.filesz) < 0)
+        goto bad;
+    }
 
     // read elf header bytes from ELF
 }
