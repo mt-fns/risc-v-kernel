@@ -28,6 +28,7 @@ int fork();
 void prepare_sleep(void* chan);
 void sleep();
 void wakeup(void *chan);
+int exec(char *path);
 
 // sbi.c
 void putchar(char ch);

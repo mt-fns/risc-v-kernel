@@ -4,11 +4,8 @@
 #include "memory.h"
 #include "types.h"
 #include "vm.h"
-#include <string.h>
 
-// embedded ELFs
-extern char _binary_shell_bin_start[], _binary_shell_bin_size[], _binary_shell_bin_end[];
-extern char _binary_cat_bin_start[], _binary_cat_bin_size[], _binary_cat_bin_end[];
+extern char _binary_cat_elf_start[], _binary_cat_elf_end[];
 
 // all processes
 struct process processes[PROCS_MAX];
@@ -22,7 +19,7 @@ struct process *running_process;
 struct process scheduler;
 
 // list of embedded elf files for user level programs
-struct proc_binary proc_binaries[] = {{"/shell", _binary_shell_bin_start, _binary_shell_bin_end}, {"/cat", _binary_cat_bin_start, _binary_cat_bin_end}};
+struct proc_binary proc_binaries[] = {{"/cat", _binary_cat_elf_start, _binary_cat_elf_end}};
 
 __attribute__((naked)) void switch_context(uint64_t *prev_sp,
                                            uint64_t *next_sp) {
@@ -65,6 +62,7 @@ __attribute__((naked)) void switch_context(uint64_t *prev_sp,
 
 void yield(void) {
     uint64_t *curr_process_sp = &running_process->sp;
+    printf("CONTEXT SWITCHING\n");
     // printf("%d\n", curr_process_sp);
     switch_context(curr_process_sp, &scheduler.sp);
 }
@@ -323,6 +321,7 @@ int wait() {
     // children are still running
     prepare_sleep(running_process);
     sleep();
+    return 0;
 }
 
 void exit() {
@@ -365,7 +364,7 @@ int loadseg(pagetable_t pt, vaddr_t va, struct proc_binary *bin, uint32_t offset
     uint32_t n;
     uint64_t pa;
 
-    for (uint32_t i; i < size; i += PAGE_SIZE) {
+    for (uint32_t i = 0; i < size; i += PAGE_SIZE) {
         pa = walkaddr(pt, va);
         if (pa == 0)
             PANIC("loadseg: address should exist");
@@ -456,5 +455,6 @@ int exec(char *path) {
     running_process->trapframe->sp = sp;
 
     free_process_pagetable(old_pt, oldsz);
+    printf("DONE WITH EXEC\n");
     return 0;
 }

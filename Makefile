@@ -23,6 +23,9 @@ KERNEL_ARCH = -march=rv64imac -mabi=lp64
 
 KERNEL ?= kernel.elf
 
+USER_BINS = shell.bin.o cat.bin.o
+USER_ELFS = cat.elf.o
+
 # QEMUOPTS = -machine virt -bios default -nographic -serial mon:stdio --no-reboot \
 # 	-drive id=drive0,file=disk.tar,format=raw,if=none \
 # 	-device virtio-blk-device,drive=drive0,bus=virtio-mmio-bus.0
@@ -56,14 +59,17 @@ cat.elf: user/cat.c user/user.c libc/common.c
 cat.bin.o: cat.elf ;
 
 # Build the kernel
-kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) shell.bin.o cat.bin.o
-	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel/kernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) shell.bin.o cat.bin.o
+kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) $(USER_BINS) $(USER_ELFS)
+	$(CC) $(CFLAGS) $(KERNEL_ARCH) -Wl,-Tkernel/kernel.ld -Wl,-Map=kernel.map -o $@ $(KERNEL_SRCS) $(USER_BINS) $(USER_ELFS)
 
 
 # Build the test kernel
-kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h shell.bin.o cat.bin.o
+kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h $(USER_BINS) $(USER_ELFS)
 	$(CC) $(CFLAGS) $(KERNEL_ARCH) -DSELFTEST -DSELFTEST_PASS_MSG='"$(SELFTEST_PASS)"' \
-		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c shell.bin.o cat.bin.o
+		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c $(USER_BINS) $(USER_ELFS)
+
+%.elf.o: %.elf
+	$(OBJCOPY) -I binary -O elf64-littleriscv $< $@
 
 # Run the test kernel
 test: kernel-test.elf
@@ -106,7 +112,7 @@ print-gdbport:
 	@echo $(GDBPORT)
 
 clean:
-	rm -f *.elf *.map shell.bin shell.bin.o cat.bin.o disk.tar qemu.log qemu-test.log test.log
+	rm -f *.elf *.map shell.bin shell.bin.o cat.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
 
 # Create TAR file for file system
 fs:
