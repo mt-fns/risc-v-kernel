@@ -392,7 +392,7 @@ int exec(char *path) {
     pagetable_t proc_pt = 0;
     pagetable_t old_pt = running_process->page_table;
     int res;
-    uint64_t sz = 0;
+    uint64_t sz = USER_BASE;
     uint64_t sp = 0;
 
     // find and read elf header from the binary of this program
@@ -422,10 +422,10 @@ int exec(char *path) {
         if (ph.vaddr % PAGE_SIZE != 0)
             return -1;
 
-        uint64_t sz1;
-        if ((sz1 = grow_user_pages(proc_pt, sz, ph.vaddr + ph.memsz,
-                            flag_to_perms(ph.flags))) == 0)
+        uint64_t sz1 = grow_user_pages(proc_pt, sz, ph.vaddr + ph.memsz, flag_to_perms(ph.flags));
+        if (sz1 == 0)
             return -1;
+        printf("ph vaddr: %x\n", ph.vaddr);
         sz = sz1;
 
         // load segments from the offset in the program header
@@ -438,13 +438,23 @@ int exec(char *path) {
     uint64_t oldsz = running_process->pt_sz;
     sz = align_up(sz, PAGE_SIZE);
 
-    uint64_t sz1;
-    if ((sz1 = grow_user_pages(proc_pt, sz, sz + (USER_STACK + 1) * PAGE_SIZE, PAGE_W) == 0)) {
+    printf("allocating stack\n");
+
+    uint64_t sz1 = grow_user_pages(proc_pt, sz, sz + (USER_STACK + 1) * PAGE_SIZE, PAGE_W);
+
+    printf("sz1: %x\n", sz1);
+
+    if (sz1 == 0) {
         return -1;
     }
+
     sz = sz1;   
-    clear_user_page(proc_pt, sz - (USER_STACK + 1) * PAGE_SIZE);
+    printf("clear: %x\n", sz);
+    clear_user_page(proc_pt, sz - (USER_STACK) * PAGE_SIZE);
     sp = sz;
+
+    printf("done with clearing\n", sz);
+
     
     old_pt = running_process->page_table;
     running_process->page_table = proc_pt;

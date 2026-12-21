@@ -88,6 +88,7 @@ static inline void enable_interrupts(void) {
 
 #define PANIC(fmt, ...)                                                        \
     do {                                                                       \
+        disable_interrupts();                                                  \
         printf("PANIC: %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__);  \
         PANIC_HALT();                                                          \
     } while (0)
