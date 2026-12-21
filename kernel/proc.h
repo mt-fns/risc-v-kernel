@@ -19,7 +19,7 @@ struct proc_binary {
 struct process {
     // process states
     int pid;
-    process_state state;
+    enum process_state state;
     struct process *parent; // zero if process doesnt have a parent
     void *chan; // channel that this process is waiting on or zero
     vaddr_t sp;          

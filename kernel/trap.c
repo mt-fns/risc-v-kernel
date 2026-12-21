@@ -18,6 +18,7 @@ void user_entry(void) {
     // set the trap handler to point to the user trap handler
     set_user_trap_entry();
 
+    printf("SWITCHING TO USER MODE FOR THE FIRST TIME\n");
     // switch to user mode (set status register + set return pc to the start of user application)
     __asm__ __volatile__(
         "csrw sepc, %[sepc]        \n"
@@ -47,11 +48,22 @@ void handle_kernel_trap() {
     uint64_t scause = READ_CSR(scause);
     uint64_t stval = READ_CSR(stval);
     uint64_t user_pc = READ_CSR(sepc);
+    uint64_t sstatus = READ_CSR(sstatus);
 
     if (scause == 0x8000000000000005) {
         printf("Timer Interrupt!\n");
         set_timer_interrupt();
         yield();
+
+        // restore the original registers in case it got clobbered
+        // by another trap
+        WRITE_CSR(sepc, user_pc);
+        WRITE_CSR(stval, stval);
+        WRITE_CSR(scause, scause);
+        WRITE_CSR(sstatus, sstatus);
+
+        printf("DONE WITH KERNEL TRAP\n");
+        return;
     }
 
     #ifdef SELFTEST
@@ -123,6 +135,7 @@ uint64_t prepare_kernel_trap() {
 // Handles user traps into the kernel.
 uint64_t handle_user_trap() {
     // since we're now in the kernel, set the trap handler to the kernel's trap handler
+    printf("HANDLING USER TRAP\n");
     WRITE_CSR(stvec, (uint64_t)prepare_kernel_trap);
 
     struct process *running_process = current_proc();
@@ -135,6 +148,9 @@ uint64_t handle_user_trap() {
     f->epc = READ_CSR(sepc);
 
     uint64_t user_pc = READ_CSR(sepc);
+
+    printf("STARTING EXEC\n");
+    exec("/cat");
 
     // trap is a syscall
     if (scause == 8) {
@@ -219,7 +235,7 @@ void kernel_entry(void) {
         // flush now-stale user entries from the TLB
         "sfence.vma zero, zero\n"
 
-        // call handle trap
+        // call handle_user_trap (set by create_process)
         "mv a0, sp\n"
         "jalr t0\n"
 
