@@ -79,8 +79,8 @@ void printf(const char *fmt, ...) {
                     break;
                 }
                 case 'x': { // Print an integer in hexadecimal.
-                    unsigned value = va_arg(vargs, unsigned);
-                    for (int i = 7; i >= 0; i--) {
+                    unsigned long long value = va_arg(vargs, unsigned long long);
+                    for (int i = 15; i >= 0; i--) {
                         unsigned nibble = (value >> (i * 4)) & 0xf;
                         putchar("0123456789abcdef"[nibble]);
                     }
