@@ -69,6 +69,21 @@ void yield(void) {
     switch_context(curr_process_sp, &scheduler.sp);
 }
 
+pagetable_t create_proc_pt(struct process *p) {
+    uint64_t *page_table = (uint64_t *) kalloc();
+    if (!page_table)
+        PANIC("create process: no memory");
+
+    // map trampoline page
+    if (map_pages(page_table, TRAMPOLINE, PAGE_SIZE, (uint64_t)__trampoline, PAGE_R | PAGE_X) < 0)
+        PANIC("create process: allocating trampoline frame pt");
+
+    // map trap frame
+    if (map_pages(page_table, TRAPFRAME, PAGE_SIZE, (uint64_t)(p->trapframe), PAGE_R | PAGE_W) < 0)
+        PANIC("create process: allocating trap frame pt");
+
+    return page_table;
+}
 
 // pc here points to the entry point of the process
 struct process *create_process(const void *image, size_t image_size) {
@@ -391,6 +406,10 @@ int exec(char *path) {
     if (elf.magic != ELF_MAGIC)
         return -1;
     
+    if ((proc_pt = create_proc_pt(running_process)) == 0) {
+        return -1;
+    }
+
     for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof(ph)) {
         // load program header from elf header offset
         memcpy((void *)&ph, (bin->start + off), sizeof(ph));
@@ -429,6 +448,13 @@ int exec(char *path) {
     sp = sz;
     
     old_pt = running_process->page_table;
+    running_process->page_table = proc_pt;
+    running_process->pt_sz = sz;
 
-    // read elf header bytes from ELF
+    // TODO: check this
+    running_process->trapframe->epc = elf.entry;
+    running_process->trapframe->sp = sp;
+
+    free_process_pagetable(old_pt, oldsz);
+    return 0;
 }
