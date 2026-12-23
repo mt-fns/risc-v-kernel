@@ -10,3 +10,4 @@
 
 #define SSTATUS_SPIE (1 << 5)
 #define SSTATUS_SPP (1 << 8)
+#define SSTATUS_SIE (1 << 1)
