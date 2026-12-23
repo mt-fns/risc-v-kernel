@@ -301,3 +301,77 @@ void clear_user_page(pagetable_t pt, vaddr_t va) {
     *pte &= ~PAGE_U;
 }
 
+// A run of mappings that are contiguous in both vaddr and paddr and share the same flags.
+// print_pagetable merges such runs into one line, like QEMU's `info mem`.
+struct pt_range {
+    uint64_t va;
+    uint64_t pa;
+    uint64_t size;  // 0 = empty
+    uint64_t flags;
+};
+
+static void pt_range_flush(struct pt_range *r) {
+    if (r->size == 0)
+        return;
+
+    char attr[8] = {
+        (r->flags & PAGE_R) ? 'r' : '-',
+        (r->flags & PAGE_W) ? 'w' : '-',
+        (r->flags & PAGE_X) ? 'x' : '-',
+        (r->flags & PAGE_U) ? 'u' : '-',
+        (r->flags & PAGE_G) ? 'g' : '-',
+        (r->flags & PAGE_A) ? 'a' : '-',
+        (r->flags & PAGE_D) ? 'd' : '-',
+        '\0',
+    };
+    printf("%x %x %x %s\n", r->va, r->pa, r->size, attr);
+    r->size = 0;
+}
+
+static void pt_range_add(struct pt_range *r, uint64_t va, uint64_t pa, uint64_t size, uint64_t flags) {
+    if (r->size != 0 && va == r->va + r->size && pa == r->pa + r->size && flags == r->flags) {
+        r->size += size;
+        return;
+    }
+    pt_range_flush(r);
+    r->va = va;
+    r->pa = pa;
+    r->size = size;
+    r->flags = flags;
+}
+
+// Visits the 512 PTEs of one page table page. level 2 = root, level 0 = last level.
+static void print_pt_level(pagetable_t pt, int level, uint64_t va_base, struct pt_range *r) {
+    for (uint64_t i = 0; i < 512; i++) {
+        uint64_t pte = pt[i];
+        if ((pte & PAGE_V) == 0)
+            continue;
+
+        uint64_t va = va_base | (i << (12 + 9 * level));
+
+        if (pte & (PAGE_R | PAGE_W | PAGE_X)) {
+            // leaf: a 4 KiB page at level 0, a 2 MiB / 1 GiB superpage at level 1 / 2
+            uint64_t canonical_va = va;
+            if (canonical_va & (1ULL << 38))  // Sv39 addresses are sign-extended from bit 38
+                canonical_va |= ~((1ULL << 39) - 1);
+            pt_range_add(r, canonical_va, PTE2PA(pte), 1ULL << (12 + 9 * level), PTE_FLAGS(pte));
+        } else if (level > 0) {
+            print_pt_level((pagetable_t) PTE2PA(pte), level - 1, va, r);
+        } else {
+            // valid but not a leaf at the last level: the hardware would raise a page fault
+            pt_range_flush(r);
+            printf("bad PTE %x at last level for vaddr %x (V set, no R/W/X)\n", pte, va);
+        }
+    }
+}
+
+// Debug: prints every mapping in pt in the same format as QEMU's `monitor info mem`.
+void print_pagetable(pagetable_t pt) {
+    struct pt_range r = {0};
+
+    printf("vaddr            paddr            size             attr\n");
+    printf("---------------- ---------------- ---------------- -------\n");
+    print_pt_level(pt, 2, 0, &r);
+    pt_range_flush(&r);
+}
+

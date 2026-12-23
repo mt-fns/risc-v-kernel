@@ -137,6 +137,9 @@ struct process *create_process(const void *image, size_t image_size) {
     // point to the top (base) of the kernel stack
     proc->trapframe->kernel_sp = (uint64_t)&proc->stack[sizeof(proc->stack)];
     proc->trapframe->user_trap_handler = (uint64_t)handle_user_trap;
+    // when we return to user mode via sret for the first time, we'll read 
+    // the target address from this register
+    proc->trapframe->epc = USER_BASE;
 
     // map user pages
     uint64_t off;
@@ -201,8 +204,6 @@ void schedule() {
         struct process *runnable_process = idle_process;
         
         running_idx = running_idx >= PROCS_MAX ? (running_idx % PROCS_MAX) : running_idx;
-        printf("running idx: %d\n", running_idx);
-
 
         for (int i = running_idx; i < PROCS_MAX; i++) {
             // note: pid 0 is the idle process which is not runnable
@@ -365,7 +366,7 @@ int loadseg(pagetable_t pt, vaddr_t va, struct proc_binary *bin, uint32_t offset
     uint64_t pa;
 
     for (uint32_t i = 0; i < size; i += PAGE_SIZE) {
-        pa = walkaddr(pt, va);
+        pa = walkaddr(pt, va + i);
         if (pa == 0)
             PANIC("loadseg: address should exist");
 
@@ -384,6 +385,7 @@ int loadseg(pagetable_t pt, vaddr_t va, struct proc_binary *bin, uint32_t offset
 // TODO: page table cleanup on failure
 // TODO: pass in argv to the running program
 int exec(char *path) {
+    printf("STARTING EXEC\n");
     struct proc_binary *bin;
     struct elf_header elf;
     struct prog_header ph;
@@ -409,7 +411,8 @@ int exec(char *path) {
         return -1;
     }
 
-    for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off = sizeof(ph)) {
+    // TODO: check pt allocation here
+    for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off += sizeof(ph)) {
         // load program header from elf header offset
         memcpy((void *)&ph, (bin->start + off), sizeof(ph));
 
@@ -417,15 +420,17 @@ int exec(char *path) {
             continue;
         if (ph.memsz < ph.filesz)
             return -1;
-        if (ph.vaddr + ph.memsz < ph.vaddr)
+        if (ph.vaddr + ph.memsz < ph.vaddr) {
             return -1;
-        if (ph.vaddr % PAGE_SIZE != 0)
+        }
+         
+        if (ph.vaddr % PAGE_SIZE != 0)  {
             return -1;
+        }
 
         uint64_t sz1 = grow_user_pages(proc_pt, sz, ph.vaddr + ph.memsz, flag_to_perms(ph.flags));
         if (sz1 == 0)
             return -1;
-        printf("ph vaddr: %x\n", ph.vaddr);
         sz = sz1;
 
         // load segments from the offset in the program header
@@ -433,34 +438,27 @@ int exec(char *path) {
             return -1;
     }
 
+
+    // TODO: check pt allocation here
     // allocate proc stack + empty page right below the process's stack 
     // so that it cannot exceed more than what its allocated
     uint64_t oldsz = running_process->pt_sz;
     sz = align_up(sz, PAGE_SIZE);
-
-    printf("allocating stack\n");
-
     uint64_t sz1 = grow_user_pages(proc_pt, sz, sz + (USER_STACK + 1) * PAGE_SIZE, PAGE_W);
-
-    printf("sz1: %x\n", sz1);
 
     if (sz1 == 0) {
         return -1;
     }
 
     sz = sz1;   
-    printf("clear: %x\n", sz);
     clear_user_page(proc_pt, sz - (USER_STACK) * PAGE_SIZE);
     sp = sz;
-
-    printf("done with clearing\n", sz);
-
     
     old_pt = running_process->page_table;
     running_process->page_table = proc_pt;
     running_process->pt_sz = sz;
 
-    // TODO: check this
+    // set entry point of the new program image when we call sret in kernel return
     running_process->trapframe->epc = elf.entry;
     running_process->trapframe->sp = sp;
 

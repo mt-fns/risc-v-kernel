@@ -1,5 +1,6 @@
 #include "trap.h"
 #include "defs.h"
+#include "proc.h"
 
 // forward declarations
 void kernel_return(uint64_t sp);
@@ -12,31 +13,30 @@ void set_user_trap_entry() {
 }
 
 
-// Goes to user mode for the very first time when a process is created (called by switch_context).
-void user_entry(void) {
-
+// Sets CSRs + stvec before we return back to user mode
+void prepare_user_return(struct trap_frame *f) {
+    disable_interrupts();
     // set the trap handler to point to the user trap handler
     set_user_trap_entry();
+    uint64_t s = READ_CSR(sstatus);
+    s &= ~SSTATUS_SPP;  
+    s |=  SSTATUS_SPIE;
+    WRITE_CSR(sstatus, s);
+    WRITE_CSR(sepc, f->epc);
+}
 
-    printf("SWITCHING TO USER MODE FOR THE FIRST TIME\n");
-    // switch to user mode (set status register + set return pc to the start of user application)
-    __asm__ __volatile__(
-        "csrw sepc, %[sepc]        \n"
-        "csrw sstatus, %[sstatus]  \n"
-        :
-        : [sepc] "r" (USER_BASE),  
-        [sstatus] "r" (SSTATUS_SPIE)
-    );
-
+// Goes to user mode for the very first time when a process is created (called by switch_context).
+void user_entry(void) {
     // also make sure to switch to the right user page table
     struct process *running_process = current_proc();
+    prepare_user_return(running_process->trapframe);
 
     uint64_t satp = SATP_SV39 | ((uint64_t)running_process->page_table / PAGE_SIZE);
 
     // kernel_return's offset inside trampsec applied to the TRAMPOLINE mapping
     uint64_t kern_return = TRAMPOLINE + ((uint64_t)kernel_return - (uint64_t)__trampoline);
 
-    // note: we're jumping to kernel_return here but we can't just call the kernel_return function directly
+    // NOTE: we're jumping to kernel_return here but we can't just call the kernel_return function directly
     // if we do, this function does not have a mapping in any user pt which will cause faults
     // instead, since we know that kernel return is inside of the TRAMPOLINE page, we use that vaddr
     // TRAMPOLINE is mapped in every user pt as well as the kernel's
@@ -51,12 +51,16 @@ void handle_kernel_trap() {
     uint64_t sstatus = READ_CSR(sstatus);
 
     if (scause == 0x8000000000000005) {
-        printf("Timer Interrupt!\n");
+        printf("Kernel Timer Interrupt!\n");
         set_timer_interrupt();
         yield();
 
         // restore the original registers in case it got clobbered
         // by another trap
+        // NOTE: if an interrupt/switch happened while another interrupt
+        // was executing, the address that we should resume to shall be stored
+        // in sepc (sret uses this register to resume execution at the point where
+        // the original program got interrupteds)
         WRITE_CSR(sepc, user_pc);
         WRITE_CSR(stval, stval);
         WRITE_CSR(scause, scause);
@@ -145,32 +149,41 @@ uint64_t handle_user_trap() {
     uint64_t scause = READ_CSR(scause);
     uint64_t stval = READ_CSR(stval);
 
+    // store sepc somewhere safe before it gets clobbered
     f->epc = READ_CSR(sepc);
-
-    uint64_t user_pc = READ_CSR(sepc);
-
-    printf("STARTING EXEC\n");
-    exec("/cat");
 
     // trap is a syscall
     if (scause == 8) {
+        printf("A\n");
+        // want to return to the next line after the syscall
+        f->epc += 4;
         handle_syscall(f);
-
-        // go to the nex instruction when we return from trap
-        user_pc += 4;
-        WRITE_CSR(sepc, user_pc);
     } else if (scause == 0x8000000000000005) {
+        set_timer_interrupt();
+        printf("B\n");
+        printf("STARTING EXEC\n");
+        
+        if (exec("/cat") < 0) {
+            PANIC("exec failed");
+        }
+
         // TODO: refactor the scause code to #define
         printf("Timer Interrupt!\n");
-        set_timer_interrupt();
         yield();
     } else {
-        PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, user_pc);
+        printf("C\n");
+
+        PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, f->epc);
     }
 
-    // set the trap handler to point back at the user trap handler
-    set_user_trap_entry();
+    // go to the nex instruction when we return from trap
+    printf("D\n");
+
+    // set the trap handler to point back at the user trap handler + restore CSRs
+    prepare_user_return(f);
+    
     // store user satp in a0 as we return to the kernel_entry
+    printf("DONE WITH TRAPPING\n");
     return SATP_SV39 | ((uint64_t)running_process->page_table / PAGE_SIZE);
 }
 

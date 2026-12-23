@@ -57,6 +57,7 @@ void freewalk(pagetable_t pt);
 uint64_t shrink_user_pages(pagetable_t pt, uint64_t oldsz, uint64_t newsz);
 uint64_t grow_user_pages(pagetable_t pt, uint64_t oldsz, uint64_t newsz, int perm);
 void clear_user_page(pagetable_t pt, vaddr_t va);
+void print_pagetable(pagetable_t pt);
 
 // spinlock.c
 void init_lock(struct spinlock *lock);
