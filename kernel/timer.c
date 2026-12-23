@@ -5,9 +5,10 @@ struct sbiret set_timer_interrupt() {
     uint64_t time;
 
     // set a timer deadline
+    // TODO: change this timer back
     __asm__ __volatile__(
         "rdtime t0\n"
-        "li t1, 10000000\n"
+        "li t1, 50000000\n"
         "add %0, t0, t1\n" 
         : "=r"(time)
     );
