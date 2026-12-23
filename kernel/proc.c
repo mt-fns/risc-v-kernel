@@ -451,7 +451,7 @@ int exec(char *path) {
     }
 
     sz = sz1;   
-    clear_user_page(proc_pt, sz - (USER_STACK) * PAGE_SIZE);
+    clear_user_page(proc_pt, sz - (USER_STACK + 1) * PAGE_SIZE);
     sp = sz;
     
     old_pt = running_process->page_table;
