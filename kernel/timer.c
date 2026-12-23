@@ -10,7 +10,9 @@ struct sbiret set_timer_interrupt() {
         "rdtime t0\n"
         "li t1, 10000000\n"
         "add %0, t0, t1\n" 
-        : "=r"(time)
+        : "=&r"(time)
+        :
+        : "t0", "t1"
     );
 
     return sbi_call(time, 0, 0, 0, 0, 0, 0, 0x54494D45);

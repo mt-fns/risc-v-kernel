@@ -371,7 +371,7 @@ static void fork_release(struct process *p) {
     p->trapframe = 0;
     p->pt_sz = 0;
     p->pid = 0;
-    p->parent_pid = 0;
+    p->parent = 0;
     p->state = UNUSED;
 }
 
@@ -409,7 +409,7 @@ static void fork_check_child(struct process *parent, struct process *child,
     TEST_ASSERT(child != 0 && child != parent);
     TEST_ASSERT(child->state == RUNNABLE);
     TEST_ASSERT(child->pid > 0 && child->pid != parent->pid);
-    TEST_ASSERT(child->parent_pid == parent->pid);
+    TEST_ASSERT(child->parent == parent);
 
     // own page table, same size of address space
     TEST_ASSERT(child->page_table != 0);
@@ -512,7 +512,7 @@ static void test_sys_fork(void) {
     TEST_ASSERT(child != 0);
     TEST_ASSERT(child != parent);
     TEST_ASSERT(child->state == RUNNABLE);
-    TEST_ASSERT(child->parent_pid == parent->pid);
+    TEST_ASSERT(child->parent == parent);
     TEST_ASSERT(child->trapframe->a0 == 0);
     TEST_ASSERT(child->trapframe->a7 == SYS_fork);
     TEST_ASSERT(child->trapframe->epc == parent_tf[TF_IDX(epc)]);
@@ -580,7 +580,7 @@ static void test_fork(void) {
 
     // the first child is still intact after forking again
     TEST_ASSERT(child->state == RUNNABLE);
-    TEST_ASSERT(child->parent_pid == parent->pid);
+    TEST_ASSERT(child->parent == parent);
 
     running_process = saved_running;
     fork_release(grandchild);
