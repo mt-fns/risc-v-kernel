@@ -66,7 +66,6 @@ void handle_kernel_trap() {
         WRITE_CSR(scause, scause);
         WRITE_CSR(sstatus, sstatus);
 
-        printf("DONE WITH KERNEL TRAP\n");
         return;
     }
 
@@ -139,7 +138,6 @@ uint64_t prepare_kernel_trap() {
 // Handles user traps into the kernel.
 uint64_t handle_user_trap() {
     // since we're now in the kernel, set the trap handler to the kernel's trap handler
-    printf("HANDLING USER TRAP\n");
     WRITE_CSR(stvec, (uint64_t)prepare_kernel_trap);
 
     struct process *running_process = current_proc();
@@ -154,14 +152,11 @@ uint64_t handle_user_trap() {
 
     // trap is a syscall
     if (scause == 8) {
-        printf("A\n");
         // want to return to the next line after the syscall
         f->epc += 4;
         handle_syscall(f);
     } else if (scause == 0x8000000000000005) {
         set_timer_interrupt();
-        printf("B\n");
-        printf("STARTING EXEC\n");
         
         if (exec("/cat") < 0) {
             PANIC("exec failed");
@@ -171,19 +166,13 @@ uint64_t handle_user_trap() {
         printf("Timer Interrupt!\n");
         yield();
     } else {
-        printf("C\n");
-
         PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, f->epc);
     }
-
-    // go to the nex instruction when we return from trap
-    printf("D\n");
 
     // set the trap handler to point back at the user trap handler + restore CSRs
     prepare_user_return(f);
     
     // store user satp in a0 as we return to the kernel_entry
-    printf("DONE WITH TRAPPING\n");
     return SATP_SV39 | ((uint64_t)running_process->page_table / PAGE_SIZE);
 }
 

@@ -62,8 +62,6 @@ __attribute__((naked)) void switch_context(uint64_t *prev_sp,
 
 void yield(void) {
     uint64_t *curr_process_sp = &running_process->sp;
-    printf("CONTEXT SWITCHING\n");
-    // printf("%d\n", curr_process_sp);
     switch_context(curr_process_sp, &scheduler.sp);
 }
 
@@ -260,6 +258,7 @@ int fork() {
     // TODO: check if sp is set correctly cause we reset it here to the parent's
     // whereas the child sp has not been changed
     *(child_proc->trapframe) = *(running_process->trapframe);
+    child_proc->trapframe->kernel_sp = (uint64_t)&child_proc->stack[sizeof(child_proc->stack)];
     child_proc->trapframe->a0 = 0; // return 0 in child proc
     child_proc->parent = running_process;
 
@@ -382,10 +381,7 @@ int loadseg(pagetable_t pt, vaddr_t va, struct proc_binary *bin, uint32_t offset
     return 0;
 }
 
-// TODO: page table cleanup on failure
-// TODO: pass in argv to the running program
 int exec(char *path) {
-    printf("STARTING EXEC\n");
     struct proc_binary *bin;
     struct elf_header elf;
     struct prog_header ph;
@@ -463,6 +459,5 @@ int exec(char *path) {
     running_process->trapframe->sp = sp;
 
     free_process_pagetable(old_pt, oldsz);
-    printf("DONE WITH EXEC\n");
     return 0;
 }

@@ -112,7 +112,7 @@ print-gdbport:
 	@echo $(GDBPORT)
 
 clean:
-	rm -f *.elf *.map shell.bin shell.bin.o cat.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
+	rm -f *.elf *.map shell.bin shell.bin.o cat.bin cat.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
 
 # Create TAR file for file system
 fs:
