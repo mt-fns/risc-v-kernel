@@ -30,6 +30,8 @@ void sleep();
 void wakeup(void *chan);
 int exec(char *path);
 void exit();
+int wait();
+void print_procs(void);
 
 // sbi.c
 void putchar(char ch);

@@ -24,7 +24,7 @@ KERNEL_ARCH = -march=rv64imac -mabi=lp64
 KERNEL ?= kernel.elf
 
 USER_BINS = shell.bin.o cat.bin.o init.bin.o
-USER_ELFS = cat.elf.o
+USER_ELFS = cat.elf.o shell.elf.o
 
 # QEMUOPTS = -machine virt -bios default -nographic -serial mon:stdio --no-reboot \
 # 	-drive id=drive0,file=disk.tar,format=raw,if=none \
@@ -120,7 +120,7 @@ print-gdbport:
 	@echo $(GDBPORT)
 
 clean:
-	rm -f *.elf *.map shell.bin shell.bin.o cat.bin cat.bin.o init.bin init.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
+	rm -f *.elf *.map shell.bin shell.bin.o cat.bin cat.bin.o init.bin init.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o shell.elf.o
 
 # Create TAR file for file system
 fs:

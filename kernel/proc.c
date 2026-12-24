@@ -6,6 +6,7 @@
 #include "vm.h"
 
 extern char _binary_cat_elf_start[], _binary_cat_elf_end[];
+extern char _binary_shell_elf_start[], _binary_shell_elf_end[];
 
 // all processes
 struct process processes[PROCS_MAX];
@@ -19,7 +20,10 @@ struct process *running_process;
 struct process scheduler;
 
 // list of embedded elf files for user level programs
-struct proc_binary proc_binaries[] = {{"/cat", _binary_cat_elf_start, _binary_cat_elf_end}};
+struct proc_binary proc_binaries[] = {
+    {"/cat", _binary_cat_elf_start, _binary_cat_elf_end},
+    {"/shell", _binary_shell_elf_start, _binary_shell_elf_end}
+};
 
 __attribute__((naked)) void switch_context(uint64_t *prev_sp,
                                            uint64_t *next_sp) {
@@ -62,6 +66,7 @@ __attribute__((naked)) void switch_context(uint64_t *prev_sp,
 
 void yield(void) {
     uint64_t *curr_process_sp = &running_process->sp;
+    printf("Currently running proc: %d\n", running_process->pid);
     switch_context(curr_process_sp, &scheduler.sp);
 }
 
@@ -204,7 +209,7 @@ void schedule() {
 
         for (int i = running_idx; i < PROCS_MAX; i++) {
             // note: pid 0 is the idle process which is not runnable
-            if (processes[i].state == RUNNABLE && processes[i].pid > 0 && processes[i].pid != running_process->pid) {
+            if (processes[i].state == RUNNABLE && processes[i].pid > 0) {
                 running_idx = i;
                 runnable_process = &processes[i];
                 break;
@@ -213,12 +218,13 @@ void schedule() {
 
         if (runnable_process == idle_process) {
             // no proc ready to run from this index forward, we reset the index
+            printf("No processes ready\n");
             running_idx = 0;
             continue;
         }
 
         uint64_t *next_process_sp = &runnable_process->sp;
-        printf("running process id: %d\n", runnable_process->pid);
+        printf("Target process id: %d\n", runnable_process->pid);
 
         running_process = runnable_process;
         switch_context(&scheduler.sp, next_process_sp);
@@ -474,4 +480,28 @@ int exec(char *path) {
 
     free_process_pagetable(old_pt, oldsz);
     return 0;
+}
+
+// Print the slot pid and state of every entry in processes
+void print_procs(void) {
+    static const char *state_names[] = {
+        [UNUSED]   = "UNUSED",
+        [USED]     = "USED",
+        [SLEEPING] = "SLEEPING",
+        [RUNNABLE] = "RUNNABLE",
+        [RUNNING]  = "RUNNING",
+        [ZOMBIE]   = "ZOMBIE",
+    };
+
+    printf("processes\n");
+    for (int i = 0; i < PROCS_MAX; i++) {
+        struct process *p = &processes[i];
+        const char *mark = (p == running_process) ? "*" : " ";
+
+        if (p->state == UNUSED) {
+            printf("%s[%d] UNUSED\n", mark, i);
+        } else {
+            printf("%s[%d] pid=%d %s\n", mark, i, p->pid, state_names[p->state]);
+        }
+    }
 }

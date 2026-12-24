@@ -28,6 +28,14 @@ int exec(char *path) {
     return syscall(SYS_exec, (uint64_t) path, 0, 0);
 }
 
+int fork() {
+    return syscall(SYS_fork, 0, 0, 0);
+}
+
+int wait() {
+    return syscall(SYS_wait, 0, 0, 0);
+}
+
 __attribute__((noreturn)) void exit(void) {
 syscall(SYS_exit, 0, 0, 0);
     for (;;); // Just in case!
