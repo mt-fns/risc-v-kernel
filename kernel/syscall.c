@@ -72,6 +72,11 @@ void handle_syscall(struct trap_frame *f) {
             running_process->trapframe->a0 = fork();
             break;
         }
+    case SYS_wait: {
+            // returns the reaped child's pid, or -1 if there are no children
+            f->a0 = wait();
+            break;
+        }
     case SYS_exec: {
             char path[MAXPATH];
             // invalid path
