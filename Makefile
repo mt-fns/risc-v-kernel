@@ -23,7 +23,7 @@ KERNEL_ARCH = -march=rv64imac -mabi=lp64
 
 KERNEL ?= kernel.elf
 
-USER_BINS = shell.bin.o cat.bin.o
+USER_BINS = shell.bin.o cat.bin.o init.bin.o
 USER_ELFS = cat.elf.o
 
 # QEMUOPTS = -machine virt -bios default -nographic -serial mon:stdio --no-reboot \
@@ -37,7 +37,7 @@ SELFTEST_PASS = SELFTEST: ALL PASSED
 
 .PHONY: all fs qemu qemu-gdb test clean
 
-all: shell.elf cat.elf kernel.elf
+all: shell.elf cat.elf init.elf kernel.elf
 
 # Build the shell
 shell.elf: user/shell.c user/user.c libc/common.c
@@ -45,8 +45,16 @@ shell.elf: user/shell.c user/user.c libc/common.c
 	$(OBJCOPY) --set-section-flags .bss=alloc,contents -O binary shell.elf shell.bin
 	$(OBJCOPY) -I binary -O elf64-littleriscv shell.bin shell.bin.o
 
-# shell.bin.o is produced by the shell.elf recipe
 shell.bin.o: shell.elf ;
+
+
+# Build init, first user process
+init.elf: user/init.c user/user.c libc/common.c
+	$(CC) $(CFLAGS) -Wl,-Tuser/user.ld -Wl,-Map=init.map -o init.elf user/init.c user/user.c libc/common.c
+	$(OBJCOPY) --set-section-flags .bss=alloc,contents -O binary init.elf init.bin
+	$(OBJCOPY) -I binary -O elf64-littleriscv init.bin init.bin.o
+
+init.bin.o: init.elf ;
 
 
 # Build the cat program
@@ -112,7 +120,7 @@ print-gdbport:
 	@echo $(GDBPORT)
 
 clean:
-	rm -f *.elf *.map shell.bin shell.bin.o cat.bin cat.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
+	rm -f *.elf *.map shell.bin shell.bin.o cat.bin cat.bin.o init.bin init.bin.o disk.tar qemu.log qemu-test.log test.log cat.elf.o
 
 # Create TAR file for file system
 fs:

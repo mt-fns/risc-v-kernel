@@ -158,9 +158,9 @@ uint64_t handle_user_trap() {
     } else if (scause == 0x8000000000000005) {
         set_timer_interrupt();
         
-        if (exec("/cat") < 0) {
-            PANIC("exec failed");
-        }
+        // if (exec("/cat") < 0) {
+        //     PANIC("exec failed");
+        // }
 
         // TODO: refactor the scause code to #define
         printf("Timer Interrupt!\n");

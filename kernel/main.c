@@ -8,6 +8,7 @@
 // user application raw binary content & raw binary size (including bss region)
 extern char _binary_shell_bin_start[], _binary_shell_bin_size[], _binary_shell_bin_end[];
 extern char _binary_cat_bin_start[], _binary_cat_bin_size[], _binary_cat_bin_end[];
+extern char _binary_init_bin_start[], _binary_init_bin_size[], _binary_init_bin_end[];
 
 
 void kernel_main(void) {
@@ -20,9 +21,8 @@ void kernel_main(void) {
     init_proc();
 
     set_timer_interrupt();
-
-    create_process(_binary_shell_bin_start, (size_t)_binary_shell_bin_end - (size_t)_binary_shell_bin_start);
-    create_process(_binary_cat_bin_start, (size_t)_binary_cat_bin_end - (size_t)_binary_cat_bin_start);
+    // create_process(_binary_shell_bin_start, (size_t)_binary_shell_bin_end - (size_t)_binary_shell_bin_start);
+    create_process(_binary_init_bin_start, (size_t)_binary_init_bin_end - (size_t)_binary_init_bin_start);
     schedule();
     
     PANIC("switched to idle process");
