@@ -20,11 +20,7 @@ void handle_syscall(struct trap_frame *f) {
         }
         break;
     case SYS_EXIT: {
-            struct process *running_process = current_proc();
-            printf("process %d exited\n", running_process->pid);
-            // TODO: might need to change this when immplementing wait
-            running_process->state = ZOMBIE;
-            yield();
+            exit();
             PANIC("unreachable");
             break;
         }
