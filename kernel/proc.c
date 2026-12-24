@@ -404,13 +404,14 @@ int exec(char *path) {
     memcpy((void *)&elf, bin->start, sizeof(elf));
 
     // not an ELF file
-    if (elf.magic != ELF_MAGIC)
-        return -1;
-    
-    if ((proc_pt = create_proc_pt(running_process)) == 0) {
+    if (elf.magic != ELF_MAGIC) {
         return -1;
     }
-
+    
+    if ((proc_pt = create_proc_pt(running_process)) == 0) {
+        free_process_pagetable(proc_pt, sz);
+        return -1;
+    }
     // TODO: check pt allocation here
     for (int i = 0, off = elf.ph_off; i < elf.ph_num; i++, off += sizeof(ph)) {
         // load program header from elf header offset
@@ -418,24 +419,32 @@ int exec(char *path) {
 
         if (ph.type != ELF_PROG_LOAD)
             continue;
-        if (ph.memsz < ph.filesz)
+        if (ph.memsz < ph.filesz) {
+            free_process_pagetable(proc_pt, sz);
             return -1;
+        }
         if (ph.vaddr + ph.memsz < ph.vaddr) {
+            free_process_pagetable(proc_pt, sz);
             return -1;
         }
          
-        if (ph.vaddr % PAGE_SIZE != 0)  {
+        if (ph.vaddr % PAGE_SIZE != 0) {
+            free_process_pagetable(proc_pt, sz);
             return -1;
         }
 
         uint64_t sz1 = grow_user_pages(proc_pt, sz, ph.vaddr + ph.memsz, flag_to_perms(ph.flags));
-        if (sz1 == 0)
+        if (sz1 == 0) {
+            free_process_pagetable(proc_pt, sz);
             return -1;
+        }
         sz = sz1;
 
         // load segments from the offset in the program header
-        if (loadseg(proc_pt, ph.vaddr, bin, ph.off, ph.filesz) < 0)
+        if (loadseg(proc_pt, ph.vaddr, bin, ph.off, ph.filesz) < 0) {
+            free_process_pagetable(proc_pt, sz);
             return -1;
+        }
     }
 
 
@@ -447,6 +456,7 @@ int exec(char *path) {
     uint64_t sz1 = grow_user_pages(proc_pt, sz, sz + (USER_STACK + 1) * PAGE_SIZE, PAGE_W);
 
     if (sz1 == 0) {
+        free_process_pagetable(proc_pt, sz);
         return -1;
     }
 
