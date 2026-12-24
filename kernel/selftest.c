@@ -501,7 +501,6 @@ static void test_sys_fork(void) {
     handle_syscall(parent->trapframe);
 
     int pid = (int) parent->trapframe->a0;
-    printf("child pid: %d\n", pid);
 
     TEST_ASSERT(pid > 0);
     TEST_ASSERT(pid != parent->pid);
@@ -589,6 +588,748 @@ static void test_fork(void) {
     TEST_ASSERT(knumfree() == before);
 }
 
+// ---------------------------------------------------------------------------
+// Process lifecycle: sleep / wakeup / exit / wait / exec
+//
+// These tests act as the scheduler. lc_run() switches into a process's kernel
+// context the same way schedule() does, and gets control back when the process
+// calls yield() (directly, or through sleep() / exit() / wait()). Each process
+// runs a small "body" function on its own kernel stack instead of user_entry,
+// and records how far it got in lc_step[] so the test can see where it stopped.
+// ---------------------------------------------------------------------------
+
+// defined in proc.c / syscall.c, not exported through defs.h
+extern struct process scheduler;
+extern struct proc_binary proc_binaries[];
+extern char _binary_cat_elf_start[], _binary_cat_elf_end[];
+void switch_context(uint64_t *prev_sp, uint64_t *next_sp);
+int wait(void);
+void exit(void);
+
+// what each body did, indexed by process slot
+static volatile int lc_step[PROCS_MAX];
+static volatile int lc_ret[PROCS_MAX];
+static void *lc_chan[PROCS_MAX];
+static volatile int lc_rets[3];
+
+// distinct sleep channels
+static int lc_chan_a, lc_chan_b;
+
+static int lc_slot(struct process *p) {
+    return (int) (p - processes);
+}
+
+// Make p resume in body (instead of user_entry) the next time it is switched
+// to. body runs on p's kernel stack and must never return.
+static void lc_set_body(struct process *p, void (*body)(void)) {
+    uint64_t *sp = (uint64_t *) &p->stack[sizeof(p->stack)];
+    for (int i = 0; i < 12; i++)
+        *--sp = 0;                  // s11 .. s0
+    *--sp = (uint64_t) body;        // ra
+    p->sp = (uint64_t) sp;
+}
+
+// A RUNNABLE process with no user memory that will run body.
+static struct process *lc_spawn(struct process *parent, void (*body)(void), void *chan) {
+    struct process *p = create_process(NULL, 0);
+    TEST_ASSERT(p != 0);
+    p->parent = parent;
+    lc_set_body(p, body);
+
+    int s = lc_slot(p);
+    lc_step[s] = 0;
+    lc_ret[s] = -12345;
+    lc_chan[s] = chan;
+    return p;
+}
+
+// Run p until it switches back to the scheduler, like one pass of schedule().
+static void lc_run(struct process *p) {
+    struct process *saved = running_process;
+    running_process = p;
+    switch_context(&scheduler.sp, &p->sp);
+    running_process = saved;
+}
+
+// Frees a page table the test's own way (not through free_process): every
+// page table page and every leaf below TRAPFRAME. The trap frame and the
+// trampoline aren't owned by the page table.
+static void lc_free_pt(uint64_t *pt, int level, uint64_t va_base) {
+    for (uint64_t i = 0; i < 512; i++) {
+        uint64_t pte = pt[i];
+        if ((pte & PAGE_V) == 0)
+            continue;
+
+        uint64_t va = va_base | (i << (12 + 9 * level));
+        if (pte & (PAGE_R | PAGE_W | PAGE_X)) {
+            if (va < TRAPFRAME)
+                kfree((void *) PTE2PA(pte));
+        } else {
+            lc_free_pt((uint64_t *) PTE2PA(pte), level - 1, va);
+        }
+    }
+    kfree(pt);
+}
+
+// Frees whatever p still owns and marks its slot unused.
+// Safe on a slot wait() already freed.
+static void lc_release(struct process *p) {
+    if (p->page_table)
+        lc_free_pt(p->page_table, 2, 0);
+    if (p->trapframe)
+        kfree(p->trapframe);
+    p->page_table = 0;
+    p->trapframe = 0;
+    p->pt_sz = 0;
+    p->pid = 0;
+    p->chan = 0;
+    p->parent = 0;
+    p->state = UNUSED;
+}
+
+// --- bodies -----------------------------------------------------------------
+
+// counts how many times it has been run
+static void lc_body_count(void) {
+    int s = lc_slot(running_process);
+    for (;;) {
+        lc_step[s]++;
+        yield();
+    }
+}
+
+// sleeps on its channel, then records that it resumed
+static void lc_body_sleep(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    prepare_sleep(lc_chan[s]);
+    sleep();
+    lc_step[s] = 2;
+    for (;;)
+        yield();
+}
+
+// prepares to sleep, is switched out before calling sleep() (as a timer tick
+// could do), then sleeps
+static void lc_body_prepare_yield_sleep(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    prepare_sleep(lc_chan[s]);
+    yield();
+    sleep();
+    lc_step[s] = 2;
+    for (;;)
+        yield();
+}
+
+// exits through the kernel's exit()
+static void lc_body_exit(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    exit();
+    lc_step[s] = 99;    // exit() must never come back
+    for (;;)
+        yield();
+}
+
+// exits the way user programs do: the SYS_EXIT syscall
+static void lc_body_sys_exit(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    running_process->trapframe->a7 = SYS_EXIT;
+    handle_syscall(running_process->trapframe);
+    lc_step[s] = 99;
+    for (;;)
+        yield();
+}
+
+// calls wait() once and records what it returned
+static void lc_body_wait(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    lc_ret[s] = wait();
+    lc_step[s] = 2;
+    for (;;)
+        yield();
+}
+
+// calls wait() three times and records each result
+static void lc_body_wait3(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+    for (int k = 0; k < 3; k++)
+        lc_rets[k] = wait();
+    lc_step[s] = 2;
+    for (;;)
+        yield();
+}
+
+// --- harness ----------------------------------------------------------------
+
+// the harness itself: switching in and back out works and is repeatable
+static void test_lc_harness(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    struct process *p = lc_spawn(0, lc_body_count, 0);
+    int s = lc_slot(p);
+
+    lc_run(p);
+    TEST_ASSERT(lc_step[s] == 1);
+    TEST_ASSERT(running_process == saved);
+    lc_run(p);
+    lc_run(p);
+    TEST_ASSERT(lc_step[s] == 3);
+    TEST_ASSERT(p->state == RUNNABLE);
+
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// --- sleep / wakeup -----------------------------------------------------------
+
+static void test_sleep_wakeup(void) {
+    uint64_t before = knumfree();
+
+    struct process *p = lc_spawn(0, lc_body_sleep, &lc_chan_a);
+    int s = lc_slot(p);
+
+    lc_run(p);
+    TEST_ASSERT(lc_step[s] == 1);           // stopped inside sleep()
+    TEST_ASSERT(p->state == SLEEPING);
+    TEST_ASSERT(p->chan == &lc_chan_a);
+
+    // a different channel leaves it asleep
+    wakeup(&lc_chan_b);
+    TEST_ASSERT(p->state == SLEEPING);
+    TEST_ASSERT(p->chan == &lc_chan_a);
+
+    // its channel makes it runnable, but doesn't run it
+    wakeup(&lc_chan_a);
+    TEST_ASSERT(p->state == RUNNABLE);
+    TEST_ASSERT(p->chan == 0);
+    TEST_ASSERT(lc_step[s] == 1);
+
+    // when scheduled again it continues right after sleep()
+    lc_run(p);
+    TEST_ASSERT(lc_step[s] == 2);
+    TEST_ASSERT(p->state == RUNNABLE);
+
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+static void test_wakeup_wakes_all_on_chan(void) {
+    uint64_t before = knumfree();
+
+    struct process *a1 = lc_spawn(0, lc_body_sleep, &lc_chan_a);
+    struct process *a2 = lc_spawn(0, lc_body_sleep, &lc_chan_a);
+    struct process *b = lc_spawn(0, lc_body_sleep, &lc_chan_b);
+    struct process *idle = lc_spawn(0, lc_body_count, 0);   // never sleeps
+
+    lc_run(a1);
+    lc_run(a2);
+    lc_run(b);
+    TEST_ASSERT(a1->state == SLEEPING && a2->state == SLEEPING && b->state == SLEEPING);
+
+    // a null channel wakes nobody
+    wakeup(0);
+    TEST_ASSERT(a1->state == SLEEPING && a2->state == SLEEPING && b->state == SLEEPING);
+    TEST_ASSERT(idle->state == RUNNABLE && idle->chan == 0);
+
+    wakeup(&lc_chan_a);
+    TEST_ASSERT(a1->state == RUNNABLE && a1->chan == 0);
+    TEST_ASSERT(a2->state == RUNNABLE && a2->chan == 0);
+    TEST_ASSERT(b->state == SLEEPING && b->chan == &lc_chan_b);
+    TEST_ASSERT(idle->state == RUNNABLE);
+
+    wakeup(&lc_chan_b);
+    TEST_ASSERT(b->state == RUNNABLE && b->chan == 0);
+
+    lc_run(a1);
+    lc_run(a2);
+    lc_run(b);
+    TEST_ASSERT(lc_step[lc_slot(a1)] == 2);
+    TEST_ASSERT(lc_step[lc_slot(a2)] == 2);
+    TEST_ASSERT(lc_step[lc_slot(b)] == 2);
+
+    lc_release(idle);
+    lc_release(b);
+    lc_release(a2);
+    lc_release(a1);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// sleep() with no channel prepared returns at once
+static void test_sleep_without_chan(void) {
+    uint64_t before = knumfree();
+
+    struct process *p = lc_spawn(0, lc_body_sleep, 0);
+    lc_run(p);
+    TEST_ASSERT(lc_step[lc_slot(p)] == 2);
+    TEST_ASSERT(p->state == RUNNABLE);
+    TEST_ASSERT(p->chan == 0);
+
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A wakeup that lands between prepare_sleep() and sleep() is not lost.
+static void test_no_lost_wakeup(void) {
+    uint64_t before = knumfree();
+
+    // woken in the gap: sleep() must not block
+    struct process *p = lc_spawn(0, lc_body_prepare_yield_sleep, &lc_chan_a);
+    int ps = lc_slot(p);
+
+    lc_run(p);
+    TEST_ASSERT(lc_step[ps] == 1);
+    TEST_ASSERT(p->state == RUNNABLE);      // prepared, not asleep yet
+    TEST_ASSERT(p->chan == &lc_chan_a);
+
+    wakeup(&lc_chan_a);
+    TEST_ASSERT(p->state == RUNNABLE);      // wakeup doesn't change a runnable process's state
+    TEST_ASSERT(p->chan == 0);
+
+    lc_run(p);
+    TEST_ASSERT(lc_step[ps] == 2);
+    TEST_ASSERT(p->state == RUNNABLE);
+
+    // not woken in the gap: sleep() blocks as usual
+    struct process *q = lc_spawn(0, lc_body_prepare_yield_sleep, &lc_chan_b);
+    int qs = lc_slot(q);
+
+    lc_run(q);
+    lc_run(q);
+    TEST_ASSERT(lc_step[qs] == 1);
+    TEST_ASSERT(q->state == SLEEPING);
+
+    wakeup(&lc_chan_b);
+    lc_run(q);
+    TEST_ASSERT(lc_step[qs] == 2);
+
+    lc_release(q);
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// --- exit ---------------------------------------------------------------------
+
+// static void test_exit_makes_zombie(void) {
+//     uint64_t before = knumfree();
+
+//     struct process *parent = lc_spawn(0, lc_body_count, 0);    // not waiting
+//     struct process *child = lc_spawn(parent, lc_body_exit, 0);
+//     struct process *other = lc_spawn(0, lc_body_sleep, &lc_chan_a);
+//     int child_pid = child->pid;
+
+//     lc_run(other);
+//     TEST_ASSERT(other->state == SLEEPING);
+
+//     lc_run(child);
+//     TEST_ASSERT(lc_step[lc_slot(child)] == 1);     // exit() switched away for good
+//     TEST_ASSERT(child->state == ZOMBIE);
+
+//     // reaping is wait()'s job: the zombie keeps its pid and memory
+//     TEST_ASSERT(child->pid == child_pid);
+//     TEST_ASSERT(child->page_table != 0);
+//     TEST_ASSERT(child->trapframe != 0);
+//     TEST_ASSERT(child->parent == parent);
+
+//     // nobody else changes state
+//     TEST_ASSERT(parent->state == RUNNABLE);
+//     TEST_ASSERT(other->state == SLEEPING && other->chan == &lc_chan_a);
+
+//     // a process with no parent can exit too
+//     struct process *orphan = lc_spawn(0, lc_body_exit, 0);
+//     lc_run(orphan);
+//     TEST_ASSERT(orphan->state == ZOMBIE);
+
+//     lc_release(orphan);
+//     lc_release(other);
+//     lc_release(child);
+//     lc_release(parent);
+//     TEST_ASSERT(knumfree() == before);
+// }
+
+// wait() blocks while the child runs; the child's exit wakes it and it reaps.
+static void test_exit_wakes_waiting_parent(void) {
+    uint64_t before = knumfree();
+
+    struct process *parent = lc_spawn(0, lc_body_wait, 0);
+    struct process *child = lc_spawn(parent, lc_body_exit, 0);
+    int ps = lc_slot(parent);
+    int child_pid = child->pid;
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[ps] == 1);                 // blocked in wait()
+    TEST_ASSERT(parent->state == SLEEPING);
+
+    lc_run(child);
+    TEST_ASSERT(child->state == ZOMBIE);
+    TEST_ASSERT(parent->state == RUNNABLE);        // exit() woke the parent
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[ps] == 2);                 // wait() returned
+    TEST_ASSERT(child->state == UNUSED);           // and reaped the child
+
+    TEST_ASSERT(lc_ret[ps] == child_pid);
+
+    lc_release(child);
+    lc_release(parent);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// The SYS_EXIT syscall (what user programs call) behaves like exit().
+static void test_sys_exit_wakes_waiting_parent(void) {
+    uint64_t before = knumfree();
+
+    struct process *parent = lc_spawn(0, lc_body_wait, 0);
+    struct process *child = lc_spawn(parent, lc_body_sys_exit, 0);
+    printf("TEST PARENT: %d\n", parent->pid);
+
+    int ps = lc_slot(parent);
+    int child_pid = child->pid;
+
+    lc_run(parent);
+    TEST_ASSERT(parent->state == SLEEPING);
+
+    lc_run(child);
+    TEST_ASSERT(lc_step[lc_slot(child)] == 1);
+    TEST_ASSERT(child->state == ZOMBIE);
+    TEST_ASSERT(parent->state == RUNNABLE);        // woken like exit() does
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[ps] == 2);
+    TEST_ASSERT(child->state == UNUSED);
+    TEST_ASSERT(lc_ret[ps] == child_pid);
+
+    lc_release(child);
+    lc_release(parent);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// --- wait ---------------------------------------------------------------------
+
+// No children of its own: -1 straight away, without sleeping, and without
+// touching anyone else's children.
+static void test_wait_no_children(void) {
+    uint64_t before = knumfree();
+
+    struct process *p = lc_spawn(0, lc_body_wait, 0);
+    struct process *other = lc_spawn(0, lc_body_count, 0);
+    struct process *others_child = lc_spawn(other, lc_body_exit, 0);
+
+    lc_run(others_child);
+    TEST_ASSERT(others_child->state == ZOMBIE);
+
+    lc_run(p);
+    TEST_ASSERT(lc_step[lc_slot(p)] == 2);
+    TEST_ASSERT(lc_ret[lc_slot(p)] == -1);
+    TEST_ASSERT(p->state == RUNNABLE);
+    TEST_ASSERT(others_child->state == ZOMBIE);    // not ours to reap
+
+    lc_release(others_child);
+    lc_release(other);
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A child that already exited is reaped without sleeping, and its memory freed.
+static void test_wait_reaps_zombie(void) {
+    uint64_t before = knumfree();
+
+    struct process *parent = lc_spawn(0, lc_body_wait, 0);
+    struct process *child = lc_spawn(parent, lc_body_exit, 0);
+    int ps = lc_slot(parent);
+    int child_pid = child->pid;
+
+    lc_run(child);
+    TEST_ASSERT(child->state == ZOMBIE);
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[ps] == 2);                 // didn't block
+    TEST_ASSERT(parent->state == RUNNABLE);
+    TEST_ASSERT(child->state == UNUSED);
+    TEST_ASSERT(child->page_table == 0);
+    TEST_ASSERT(child->trapframe == 0);
+
+    // everything the child had was freed by wait()
+    lc_release(parent);
+    TEST_ASSERT(knumfree() == before);
+
+    TEST_ASSERT(lc_ret[ps] == child_pid);
+}
+
+// Each wait() reaps one child and returns its pid; then -1.
+static void test_wait_reaps_each_child_once(void) {
+    uint64_t before = knumfree();
+
+    struct process *parent = lc_spawn(0, lc_body_wait3, 0);
+    struct process *c1 = lc_spawn(parent, lc_body_exit, 0);
+    struct process *c2 = lc_spawn(parent, lc_body_exit, 0);
+    int pid1 = c1->pid;
+    int pid2 = c2->pid;
+
+    lc_run(c1);
+    lc_run(c2);
+    TEST_ASSERT(c1->state == ZOMBIE && c2->state == ZOMBIE);
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[lc_slot(parent)] == 2);
+    TEST_ASSERT(c1->state == UNUSED && c2->state == UNUSED);
+
+    lc_release(parent);
+    TEST_ASSERT(knumfree() == before);
+
+    TEST_ASSERT((lc_rets[0] == pid1 && lc_rets[1] == pid2) ||
+                (lc_rets[0] == pid2 && lc_rets[1] == pid1));
+    TEST_ASSERT(lc_rets[2] == -1);
+}
+
+// --- exec ---------------------------------------------------------------------
+
+static uint8_t lc_image[PAGE_SIZE + 77];
+
+// a process running a small made-up image, set as running_process
+static struct process *lc_exec_proc(void) {
+    for (uint64_t i = 0; i < sizeof(lc_image); i++)
+        lc_image[i] = (uint8_t) (i * 7 + 3);
+
+    struct process *p = create_process(lc_image, sizeof(lc_image));
+    TEST_ASSERT(p != 0);
+    p->trapframe->epc = USER_BASE + 0x10;
+    p->trapframe->sp = USER_BASE + 0x800;
+    running_process = p;
+    return p;
+}
+
+struct lc_snapshot {
+    uint64_t *page_table;
+    size_t pt_sz;
+    uint64_t epc;
+    uint64_t sp;
+};
+
+static struct lc_snapshot lc_snap(struct process *p) {
+    struct lc_snapshot s = {p->page_table, p->pt_sz, p->trapframe->epc, p->trapframe->sp};
+    return s;
+}
+
+// a failed exec leaves the process exactly as it was
+static void lc_assert_unchanged(struct process *p, struct lc_snapshot s) {
+    TEST_ASSERT(p->page_table == s.page_table);
+    TEST_ASSERT(p->pt_sz == s.pt_sz);
+    TEST_ASSERT(p->trapframe->epc == s.epc);
+    TEST_ASSERT(p->trapframe->sp == s.sp);
+
+    uint64_t *pte = fork_leaf_pte(p->page_table, USER_BASE);
+    TEST_ASSERT(pte != 0);
+    TEST_ASSERT(((uint8_t *) PTE2PA(*pte))[5] == lc_image[5]);
+}
+
+static void test_exec_loads_cat(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    struct process *p = lc_exec_proc();
+    uint64_t *old_pt = p->page_table;
+    struct trap_frame *tf = p->trapframe;
+
+    TEST_ASSERT(exec("/cat") == 0);
+
+    struct elf_header elf;
+    memcpy(&elf, _binary_cat_elf_start, sizeof(elf));
+    TEST_ASSERT(elf.magic == ELF_MAGIC);
+
+    TEST_ASSERT(p->page_table != 0);
+    TEST_ASSERT(p->page_table != old_pt);
+    TEST_ASSERT(p->trapframe == tf);
+    TEST_ASSERT(p->trapframe->epc == elf.entry);
+
+    // every loadable segment: mapped for the user, permissions from the ELF
+    // flags, file bytes then zeroes (bss)
+    uint64_t end = 0;
+    int nload = 0;
+    for (int i = 0; i < elf.ph_num; i++) {
+        struct prog_header ph;
+        memcpy(&ph, _binary_cat_elf_start + elf.ph_off + i * sizeof(ph), sizeof(ph));
+        if (ph.type != ELF_PROG_LOAD)
+            continue;
+        nload++;
+
+        for (uint64_t va = ph.vaddr; va < ph.vaddr + ph.memsz; va += PAGE_SIZE) {
+            uint64_t *pte = fork_leaf_pte(p->page_table, va);
+            TEST_ASSERT(pte != 0);
+
+            uint64_t fl = PTE_FLAGS(*pte);
+            TEST_ASSERT(fl & PAGE_U);
+            TEST_ASSERT(fl & PAGE_R);
+            TEST_ASSERT(!!(fl & PAGE_X) == !!(ph.flags & ELF_PROG_FLAG_EXEC));
+            TEST_ASSERT(!!(fl & PAGE_W) == !!(ph.flags & ELF_PROG_FLAG_WRITE));
+
+            uint8_t *page = (uint8_t *) PTE2PA(*pte);
+            for (uint64_t j = 0; j < PAGE_SIZE; j++) {
+                uint64_t off = va - ph.vaddr + j;
+                uint8_t want = off < ph.filesz ? (uint8_t) _binary_cat_elf_start[ph.off + off] : 0;
+                TEST_ASSERT(page[j] == want);
+            }
+        }
+
+        uint64_t seg_end = align_up(ph.vaddr + ph.memsz, PAGE_SIZE);
+        if (seg_end > end)
+            end = seg_end;
+    }
+    TEST_ASSERT(nload > 0);
+
+    // guard page right after the image: mapped, but not for the user
+    uint64_t *guard = fork_leaf_pte(p->page_table, end);
+    TEST_ASSERT(guard != 0);
+    TEST_ASSERT((PTE_FLAGS(*guard) & PAGE_U) == 0);
+
+    // then USER_STACK zeroed, user-writable stack pages, sp at the top
+    for (uint64_t k = 1; k <= USER_STACK; k++) {
+        uint64_t *pte = fork_leaf_pte(p->page_table, end + k * PAGE_SIZE);
+        TEST_ASSERT(pte != 0);
+        uint64_t fl = PTE_FLAGS(*pte);
+        TEST_ASSERT((fl & (PAGE_U | PAGE_R | PAGE_W)) == (PAGE_U | PAGE_R | PAGE_W));
+        TEST_ASSERT((fl & PAGE_X) == 0);
+
+        uint8_t *page = (uint8_t *) PTE2PA(*pte);
+        for (uint64_t j = 0; j < PAGE_SIZE; j++)
+            TEST_ASSERT(page[j] == 0);
+    }
+    uint64_t top = end + (USER_STACK + 1) * PAGE_SIZE;
+    TEST_ASSERT(p->trapframe->sp == top);
+
+    // nothing just outside the image
+    TEST_ASSERT(fork_leaf_pte(p->page_table, top) == 0);
+    TEST_ASSERT(fork_leaf_pte(p->page_table, USER_BASE - PAGE_SIZE) == 0);
+
+    // trampoline and trap frame are mapped in the new page table, kernel-only
+    uint64_t *tramp = fork_leaf_pte(p->page_table, TRAMPOLINE);
+    TEST_ASSERT(tramp != 0);
+    TEST_ASSERT(PTE2PA(*tramp) == (paddr_t) __trampoline);
+    TEST_ASSERT((PTE_FLAGS(*tramp) & PAGE_U) == 0);
+
+    uint64_t *tfpte = fork_leaf_pte(p->page_table, TRAPFRAME);
+    TEST_ASSERT(tfpte != 0);
+    TEST_ASSERT(PTE2PA(*tfpte) == (paddr_t) p->trapframe);
+    TEST_ASSERT((PTE_FLAGS(*tfpte) & PAGE_U) == 0);
+
+    // the old image was freed: after releasing the new one, nothing is left over
+    running_process = saved;
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// exec'ing over an exec'd image frees the previous one
+static void test_exec_twice_no_leak(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    struct process *p = lc_exec_proc();
+    TEST_ASSERT(exec("/cat") == 0);
+    uint64_t after_first = knumfree();
+
+    TEST_ASSERT(exec("/cat") == 0);
+    TEST_ASSERT(knumfree() == after_first);
+
+    running_process = saved;
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+static void test_exec_unknown_path(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    struct process *p = lc_exec_proc();
+    struct lc_snapshot s = lc_snap(p);
+    uint64_t free_before = knumfree();
+
+    TEST_ASSERT(exec("/no/such/binary") < 0);
+    lc_assert_unchanged(p, s);
+    TEST_ASSERT(knumfree() == free_before);
+
+    running_process = saved;
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// Runs exec("/cat") with /cat's bytes temporarily replaced by image.
+static int lc_exec_with_image(uint8_t *image, size_t size) {
+    struct proc_binary saved_bin = proc_binaries[0];
+    TEST_ASSERT(strcmp(saved_bin.name, "/cat") == 0);
+
+    proc_binaries[0].start = (char *) image;
+    proc_binaries[0].end = (char *) image + size;
+    int res = exec("/cat");
+    proc_binaries[0] = saved_bin;
+    return res;
+}
+
+static void test_exec_bad_magic(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    static uint8_t junk[256];
+    memset(junk, 0x5a, sizeof(junk));
+
+    struct process *p = lc_exec_proc();
+    struct lc_snapshot s = lc_snap(p);
+    uint64_t free_before = knumfree();
+
+    TEST_ASSERT(lc_exec_with_image(junk, sizeof(junk)) < 0);
+    lc_assert_unchanged(p, s);
+    TEST_ASSERT(knumfree() == free_before);
+
+    running_process = saved;
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A segment exec rejects partway through: the process is untouched and
+// nothing exec allocated is leaked.
+static void test_exec_bad_segment(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    // cat's ELF header and program headers, with the first loadable
+    // segment moved off a page boundary
+    static uint8_t hdr[PAGE_SIZE];
+    struct elf_header elf;
+    memcpy(&elf, _binary_cat_elf_start, sizeof(elf));
+    uint64_t n = elf.ph_off + elf.ph_num * sizeof(struct prog_header);
+    TEST_ASSERT(n <= sizeof(hdr));
+    memcpy(hdr, _binary_cat_elf_start, n);
+
+    int patched = 0;
+    for (int i = 0; i < elf.ph_num && !patched; i++) {
+        struct prog_header ph;
+        uint8_t *at = hdr + elf.ph_off + i * sizeof(ph);
+        memcpy(&ph, at, sizeof(ph));
+        if (ph.type != ELF_PROG_LOAD)
+            continue;
+        ph.vaddr += 8;
+        memcpy(at, &ph, sizeof(ph));
+        patched = 1;
+    }
+    TEST_ASSERT(patched);
+
+    struct process *p = lc_exec_proc();
+    struct lc_snapshot s = lc_snap(p);
+    uint64_t free_before = knumfree();
+
+    TEST_ASSERT(lc_exec_with_image(hdr, n) < 0);
+    lc_assert_unchanged(p, s);
+    TEST_ASSERT(knumfree() == free_before);
+
+    running_process = saved;
+    lc_release(p);
+    TEST_ASSERT(knumfree() == before);
+}
+
 static const struct selftest selftests[] = {
     {"trivial", test_trivial},
     {"string", test_string},
@@ -599,12 +1340,33 @@ static const struct selftest selftests[] = {
     {"spinlocks", test_spinlocks},
     {"fork", test_fork},
     {"sys_fork", test_sys_fork},
+    {"lc_harness", test_lc_harness},
+    {"sleep_wakeup", test_sleep_wakeup},
+    {"wakeup_wakes_all_on_chan", test_wakeup_wakes_all_on_chan},
+    {"sleep_without_chan", test_sleep_without_chan},
+    {"no_lost_wakeup", test_no_lost_wakeup},
+    // {"exit_makes_zombie", test_exit_makes_zombie},
+    {"exit_wakes_waiting_parent", test_exit_wakes_waiting_parent},
+    {"sys_exit_wakes_waiting_parent", test_sys_exit_wakes_waiting_parent},
+    {"wait_no_children", test_wait_no_children},
+    {"wait_reaps_zombie", test_wait_reaps_zombie},
+    {"wait_reaps_each_child_once", test_wait_reaps_each_child_once},
+    {"exec_loads_cat", test_exec_loads_cat},
+    {"exec_twice_no_leak", test_exec_twice_no_leak},
+    {"exec_unknown_path", test_exec_unknown_path},
+    {"exec_bad_magic", test_exec_bad_magic},
+    {"exec_bad_segment", test_exec_bad_segment},
 };
 
 void run_selftests(void) {
     size_t n = sizeof(selftests) / sizeof(selftests[0]);
 
     for (size_t i = 0; i < n; i++) {
+#ifdef SELFTEST_ONLY
+        // run a single test: make -B test ONLY=<name>
+        if (strcmp(selftests[i].name, SELFTEST_ONLY) != 0)
+            continue;
+#endif
         selftest_current = selftests[i].name;
         printf("SELFTEST: RUN  %s\n", selftest_current);
         selftests[i].fn();

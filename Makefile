@@ -65,7 +65,7 @@ kernel.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) $(USER_BINS) $(USER_ELFS)
 
 # Build the test kernel
 kernel-test.elf: $(KERNEL_SRCS) $(KERNEL_HDRS) kernel/selftest.c kernel/selftest.h $(USER_BINS) $(USER_ELFS)
-	$(CC) $(CFLAGS) $(KERNEL_ARCH) -DSELFTEST -DSELFTEST_PASS_MSG='"$(SELFTEST_PASS)"' \
+	$(CC) $(CFLAGS) $(KERNEL_ARCH) -DSELFTEST -DSELFTEST_PASS_MSG='"$(SELFTEST_PASS)"' $(if $(ONLY),-DSELFTEST_ONLY='"$(ONLY)"') \
 		-Wl,-Tkernel/kernel.ld -Wl,-Map=kernel-test.map -o $@ $(KERNEL_SRCS) kernel/selftest.c $(USER_BINS) $(USER_ELFS)
 
 %.elf.o: %.elf

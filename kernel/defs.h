@@ -29,6 +29,7 @@ void prepare_sleep(void* chan);
 void sleep();
 void wakeup(void *chan);
 int exec(char *path);
+void exit();
 
 // sbi.c
 void putchar(char ch);

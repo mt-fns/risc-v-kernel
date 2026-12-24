@@ -171,7 +171,6 @@ struct process *create_process(const void *image, size_t image_size) {
     }
 
     proc->pid = i + 1;
-    printf("pid: %d\n", proc->pid);
 
     proc->chan = 0;
     proc->state = RUNNABLE;
@@ -300,27 +299,31 @@ int wait() {
     int parent_pid = running_process->pid;
     int found_children = 0;
 
-    for (int i = 0; i < PROCS_MAX; i++) {
-        struct process *child_proc = &processes[i];
+    for (;;) {
+        for (int i = 0; i < PROCS_MAX; i++) {
+            struct process *child_proc = &processes[i];
 
-        if (child_proc->parent && child_proc->parent->pid == parent_pid) {
-            found_children = 1;
-            if (child_proc->state == ZOMBIE) {
-                // TODO: add copyout child exit status
-                child_proc->parent = 0;
-                free_process(child_proc);
-                return child_proc->pid;
+            if (child_proc->parent && child_proc->parent->pid == parent_pid) {
+                found_children = 1;
+                if (child_proc->state == ZOMBIE) {
+                    // TODO: add copyout child exit status
+                    int child_pid = child_proc->pid;
+                    child_proc->parent = 0;
+                    free_process(child_proc);
+                    return child_pid;
+                }
             }
         }
+
+        if (!found_children) {
+            return -1;
+        }
+
+        // children are still running
+        prepare_sleep(running_process);
+        sleep();
     }
 
-    if (!found_children) {
-        return -1;
-    }
-
-    // children are still running
-    prepare_sleep(running_process);
-    sleep();
     return 0;
 }
 
@@ -330,6 +333,7 @@ void exit() {
     // TODO: when we have an init process check that we're not exiting from it 
     // and reparent any children of the exitting process to the init process
     // TODO: add and set exit status of the process
+    printf("WAKING UP PARENT: %d\n", running_process->parent->pid);
     wakeup(running_process->parent);
     yield();
     PANIC("zombie exit");
