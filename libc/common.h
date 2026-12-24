@@ -11,6 +11,7 @@ typedef uint64_t vaddr_t;
 #define false 0
 #define NULL  ((void *) 0)
 #define align_up(value, align)   __builtin_align_up(value, align)
+#define align_down(value, align) __builtin_align_down(value, align)
 #define is_aligned(value, align) __builtin_is_aligned(value, align)
 #define offsetof(type, member)   __builtin_offsetof(type, member)
 #define va_list  __builtin_va_list
@@ -19,6 +20,7 @@ typedef uint64_t vaddr_t;
 #define va_arg   __builtin_va_arg
 
 #define PAGE_SIZE 4096
+#define MAXPATH 128               // maximum file path name
 
 // syscall numbers
 // xv6 syscalls
@@ -45,9 +47,8 @@ typedef uint64_t vaddr_t;
 #define SYS_close  21
 #define SYS_sync   22
 // os in 1000 syscalls
-#define SYS_PUTCHAR 23
-#define SYS_GETCHAR 24
-#define SYS_EXIT 25
+#define SYS_putchar 23
+#define SYS_getchar 24
 
 
 void *memset(void *buf, char c, size_t n);
