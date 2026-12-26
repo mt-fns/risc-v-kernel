@@ -13,6 +13,8 @@ struct process processes[PROCS_MAX];
 
 // used for yielding
 struct process *idle_process;
+// first user process, set by kernel_main
+struct process *init_proc;
 struct process *running_process;
 
 // scheduler process that yield switches to
@@ -193,7 +195,7 @@ struct process *current_proc(void) {
 
 // Initialises running_process to an idle process.
 // Called by kernel_main
-void init_proc() {
+void init_idle_proc() {
     idle_process = create_process(NULL, 0);
     idle_process->pid = 0;
     running_process = idle_process;
@@ -335,6 +337,11 @@ int wait() {
 }
 
 void exit() {
+    // must not exit from idle proc or init proc
+    if (running_process == idle_process || running_process == init_proc) {
+        PANIC("exit from idle or init");
+    }
+
     running_process->state = ZOMBIE;
 
     // TODO: when we have an init process check that we're not exiting from it 
@@ -491,7 +498,7 @@ int getpid() {
 // Terminate process PID. Returns 0 or -1 for error    
 int kill(int pid) {
     // can't kill the idle process or init process
-    if (pid == 0 || pid == 1) {
+    if (pid == idle_process->pid || pid == init_proc->pid) {
         return -1;
     }
 

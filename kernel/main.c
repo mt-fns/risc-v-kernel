@@ -18,11 +18,11 @@ void kernel_main(void) {
 
     init_kernel_entry();
     init_supervisor_timer();
-    init_proc();
+    init_idle_proc();
 
     set_timer_interrupt();
     // create_process(_binary_shell_bin_start, (size_t)_binary_shell_bin_end - (size_t)_binary_shell_bin_start);
-    create_process(_binary_init_bin_start, (size_t)_binary_init_bin_end - (size_t)_binary_init_bin_start);
+    init_proc = create_process(_binary_init_bin_start, (size_t)_binary_init_bin_end - (size_t)_binary_init_bin_start);
     schedule();
     
     PANIC("switched to idle process");

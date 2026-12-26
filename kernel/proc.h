@@ -30,6 +30,9 @@ struct process {
     struct trap_frame *trapframe;
 };
 
+// first user process (pid 1), defined in proc.c
+extern struct process *init_proc;
+
 struct trap_frame {
     // stored user registers
     uint64_t ra;

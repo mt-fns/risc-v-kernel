@@ -21,7 +21,7 @@ void kfree(void *pa);
 void yield(void);
 struct process *create_process(const void *image, size_t image_size);
 struct process *current_proc(void);
-void init_proc(void);
+void init_idle_proc(void);
 void schedule();
 void copy_user_pages(pagetable_t from, pagetable_t to, size_t size);
 int fork();

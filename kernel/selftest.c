@@ -305,6 +305,7 @@ static void test_spinlocks(void) {
 // defined in proc.c
 extern struct process processes[];
 extern struct process *running_process;
+extern struct process *idle_process;
 
 static uint8_t fork_image[2 * PAGE_SIZE + 123];
 
@@ -1089,17 +1090,22 @@ static void test_wait_reaps_each_child_once(void) {
 
 // --- getpid / kill --------------------------------------------------------------
 
-// The tests run before init_proc(), so the process table starts out empty.
-// Take pids 0 and 1 (idle and init, which kill() refuses) so that the processes
-// a test spawns after this get ordinary pids.
+// The tests run before init_idle_proc(), so the process table starts out empty.
+// Spawn stand-ins for idle and init (pids 0 and 1), which kill() and exit() check
+// for, so that the processes a test spawns after this get ordinary pids.
 static void lc_reserve_boot(struct process *boot[2]) {
     for (int i = 0; i < 2; i++) {
         boot[i] = lc_spawn(0, lc_body_count, 0);
         TEST_ASSERT(boot[i]->pid == i);
     }
+    idle_process = boot[0];
+    init_proc = boot[1];
 }
 
 static void lc_release_boot(struct process *boot[2]) {
+    // later tests reuse these slots for ordinary processes
+    idle_process = 0;
+    init_proc = 0;
     lc_release(boot[1]);
     lc_release(boot[0]);
 }
