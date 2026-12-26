@@ -32,6 +32,7 @@ int exec(char *path);
 void exit();
 int wait();
 void print_procs(void);
+int getpid();
 
 // sbi.c
 void putchar(char ch);

@@ -36,6 +36,10 @@ int wait() {
     return syscall(SYS_wait, 0, 0, 0);
 }
 
+int getpid() {
+    return syscall(SYS_getpid, 0, 0, 0);
+}
+
 __attribute__((noreturn)) void exit(void) {
 syscall(SYS_exit, 0, 0, 0);
     for (;;); // Just in case!
