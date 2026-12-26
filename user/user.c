@@ -40,6 +40,10 @@ int getpid() {
     return syscall(SYS_getpid, 0, 0, 0);
 }
 
+int kill(int pid) {
+    return syscall(SYS_kill, pid, 0, 0);
+}
+
 __attribute__((noreturn)) void exit(void) {
 syscall(SYS_exit, 0, 0, 0);
     for (;;); // Just in case!

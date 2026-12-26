@@ -33,6 +33,7 @@ void exit();
 int wait();
 void print_procs(void);
 int getpid();
+int kill(int pid);
 
 // sbi.c
 void putchar(char ch);

@@ -158,15 +158,16 @@ uint64_t handle_user_trap() {
     } else if (scause == 0x8000000000000005) {
         set_timer_interrupt();
         
-        // if (exec("/cat") < 0) {
-        //     PANIC("exec failed");
-        // }
-
         // TODO: refactor the scause code to #define
         printf("Timer Interrupt!\n");
         yield();
     } else {
         PANIC("unexpected trap scause=%x, stval=%x, sepc=%x\n", scause, stval, f->epc);
+    }
+
+    // killed while running
+    if (running_process->killed) {
+        exit();
     }
 
     // set the trap handler to point back at the user trap handler + restore CSRs

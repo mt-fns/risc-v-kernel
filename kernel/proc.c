@@ -175,13 +175,14 @@ struct process *create_process(const void *image, size_t image_size) {
         PANIC("create process: allocating trap frame pt");
     }
 
-    proc->pid = i + 1;
+    proc->pid = i;
 
     proc->chan = 0;
     proc->state = RUNNABLE;
     proc->sp = (uint64_t) sp;
     proc->page_table = page_table;
     proc->parent = 0;
+    proc->killed = 0;
     
     return proc;
 }
@@ -484,6 +485,27 @@ int exec(char *path) {
 
 int getpid() {
     return running_process->pid;
+}
+
+
+// Terminate process PID. Returns 0 or -1 for error    
+int kill(int pid) {
+    // can't kill the idle process or init process
+    if (pid == 0 || pid == 1) {
+        return -1;
+    }
+
+    for (int i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].state != UNUSED && processes[i].pid == pid) {
+            if (processes[i].state == SLEEPING) {
+                processes[i].state = RUNNABLE;
+            }
+            processes[i].killed = 1;
+            return 0;
+        }
+    }
+
+    return -1;
 }
 
 // Print the slot pid and state of every entry in processes

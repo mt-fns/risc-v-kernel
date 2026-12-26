@@ -26,6 +26,7 @@ struct process {
     uint64_t *page_table;
     size_t pt_sz;  // size of address space in page table
     uint8_t stack[8192]; // kernel stack
+    int killed; // used when kill is called on a proc
     struct trap_frame *trapframe;
 };
 

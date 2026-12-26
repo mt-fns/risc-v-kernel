@@ -9,3 +9,4 @@ int exec(char *path);
 int fork();
 int wait();
 int getpid();
+int kill(int pid);
