@@ -8,3 +8,4 @@ void exit(void);
 int exec(char *path);
 int fork();
 int wait();
+int getpid();

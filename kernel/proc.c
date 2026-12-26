@@ -482,6 +482,10 @@ int exec(char *path) {
     return 0;
 }
 
+int getpid() {
+    return running_process->pid;
+}
+
 // Print the slot pid and state of every entry in processes
 void print_procs(void) {
     static const char *state_names[] = {

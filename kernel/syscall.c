@@ -82,11 +82,16 @@ void handle_syscall(struct trap_frame *f) {
             // invalid path
             if (copyinstr(current_proc()->page_table, path, f->a0, MAXPATH) < 0) {
                 f->a0 = -1;
+                break;
             }
             // exec failed
             if (exec(path) < 0) {
                 f->a0 = -1;
             }
+            break;
+        }
+    case SYS_getpid: {
+            f->a0 = getpid();
             break;
         }
     default:
