@@ -732,11 +732,11 @@ static void lc_body_exit(void) {
         yield();
 }
 
-// exits the way user programs do: the SYS_EXIT syscall
+// exits the way user programs do: the SYS_exit syscall
 static void lc_body_sys_exit(void) {
     int s = lc_slot(running_process);
     lc_step[s] = 1;
-    running_process->trapframe->a7 = SYS_EXIT;
+    running_process->trapframe->a7 = SYS_exit;
     handle_syscall(running_process->trapframe);
     lc_step[s] = 99;
     for (;;)
@@ -980,7 +980,7 @@ static void test_exit_wakes_waiting_parent(void) {
     TEST_ASSERT(knumfree() == before);
 }
 
-// The SYS_EXIT syscall (what user programs call) behaves like exit().
+// The SYS_exit syscall (what user programs call) behaves like exit().
 static void test_sys_exit_wakes_waiting_parent(void) {
     uint64_t before = knumfree();
 
@@ -1085,6 +1085,286 @@ static void test_wait_reaps_each_child_once(void) {
     TEST_ASSERT((lc_rets[0] == pid1 && lc_rets[1] == pid2) ||
                 (lc_rets[0] == pid2 && lc_rets[1] == pid1));
     TEST_ASSERT(lc_rets[2] == -1);
+}
+
+// --- getpid / kill --------------------------------------------------------------
+
+// The tests run before init_proc(), so the process table starts out empty.
+// Take pids 0 and 1 (idle and init, which kill() refuses) so that the processes
+// a test spawns after this get ordinary pids.
+static void lc_reserve_boot(struct process *boot[2]) {
+    for (int i = 0; i < 2; i++) {
+        boot[i] = lc_spawn(0, lc_body_count, 0);
+        TEST_ASSERT(boot[i]->pid == i);
+    }
+}
+
+static void lc_release_boot(struct process *boot[2]) {
+    lc_release(boot[1]);
+    lc_release(boot[0]);
+}
+
+// Issue a syscall as p, without going through the trap handler. Checks that
+// a0 is the only register it changes and returns the new a0.
+static int lc_syscall(struct process *p, uint64_t sysno, uint64_t arg0) {
+    struct process *saved = running_process;
+    running_process = p;
+    p->trapframe->a7 = sysno;
+    p->trapframe->a0 = arg0;
+
+    uint64_t old[TF_NWORDS];
+    memcpy(old, p->trapframe, sizeof(old));
+    handle_syscall(p->trapframe);
+
+    uint64_t *w = TF_WORDS(p->trapframe);
+    for (uint64_t i = 0; i < TF_NWORDS; i++)
+        TEST_ASSERT(i == TF_IDX(a0) || w[i] == old[i]);
+
+    running_process = saved;
+    return (int) p->trapframe->a0;
+}
+
+// what lc_body_trap passes to handle_user_trap()
+#define LC_SCAUSE_ECALL 8
+#define LC_SCAUSE_TIMER 0x8000000000000005
+static uint64_t lc_scause[PROCS_MAX];
+
+// Takes one trap from "user mode": runs handle_user_trap() with the scause in
+// lc_scause[]. Only gets to step 2 if the handler would return to user mode.
+static void lc_body_trap(void) {
+    int s = lc_slot(running_process);
+    lc_step[s] = 1;
+
+    // the handler sets these up for user mode on its way out
+    uint64_t stvec = READ_CSR(stvec);
+    uint64_t sstatus = READ_CSR(sstatus);
+    WRITE_CSR(scause, lc_scause[s]);
+    WRITE_CSR(sepc, USER_BASE);
+    handle_user_trap();
+    WRITE_CSR(stvec, stvec);
+    WRITE_CSR(sstatus, sstatus);
+
+    lc_step[s] = 2;
+    for (;;)
+        yield();
+}
+
+// getpid() is the pid of whichever process is running
+static void test_getpid(void) {
+    struct process *saved = running_process;
+    uint64_t before = knumfree();
+
+    struct process *a = lc_spawn(0, lc_body_count, 0);
+    struct process *b = lc_spawn(a, lc_body_count, 0);
+    TEST_ASSERT(a->pid != b->pid);
+
+    running_process = a;
+    TEST_ASSERT(getpid() == a->pid);
+    running_process = b;
+    TEST_ASSERT(getpid() == b->pid);
+    running_process = saved;
+
+    lc_release(b);
+    lc_release(a);
+    TEST_ASSERT(knumfree() == before);
+}
+
+static void test_sys_getpid(void) {
+    uint64_t before = knumfree();
+
+    struct process *a = lc_spawn(0, lc_body_count, 0);
+    struct process *b = lc_spawn(a, lc_body_count, 0);
+
+    // the garbage argument is ignored
+    TEST_ASSERT(lc_syscall(a, SYS_getpid, 0xdead) == a->pid);
+    TEST_ASSERT(lc_syscall(b, SYS_getpid, 0xdead) == b->pid);
+
+    lc_release(b);
+    lc_release(a);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// kill() marks only its target, which stays around until it exits by itself
+static void test_kill_marks_target(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *target = lc_spawn(boot[1], lc_body_count, 0);
+    struct process *other = lc_spawn(boot[1], lc_body_sleep, &lc_chan_a);
+    int pid = target->pid;
+
+    lc_run(other);
+    TEST_ASSERT(target->killed == 0);
+
+    TEST_ASSERT(kill(pid) == 0);
+    TEST_ASSERT(target->killed == 1);
+    TEST_ASSERT(target->state == RUNNABLE);
+    TEST_ASSERT(target->pid == pid);
+    TEST_ASSERT(target->page_table != 0 && target->trapframe != 0);
+
+    // nobody else is marked or woken
+    TEST_ASSERT(boot[0]->killed == 0 && boot[1]->killed == 0);
+    TEST_ASSERT(other->killed == 0);
+    TEST_ASSERT(other->state == SLEEPING && other->chan == &lc_chan_a);
+
+    lc_release(other);
+    lc_release(target);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+static void test_kill_bad_pid(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *p = lc_spawn(boot[1], lc_body_count, 0);
+    int stale_pid = p->pid;
+
+    // idle and init are protected
+    TEST_ASSERT(kill(0) == -1);
+    TEST_ASSERT(kill(1) == -1);
+
+    // never existed
+    TEST_ASSERT(kill(-1) == -1);
+    TEST_ASSERT(kill(12345) == -1);
+
+    TEST_ASSERT(boot[0]->killed == 0 && boot[1]->killed == 0);
+    TEST_ASSERT(p->killed == 0);
+
+    // existed, but its slot has been freed
+    lc_release(p);
+    TEST_ASSERT(kill(stale_pid) == -1);
+
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// a sleeping target is made runnable so it gets a chance to exit
+static void test_kill_wakes_sleeper(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *p = lc_spawn(boot[1], lc_body_sleep, &lc_chan_a);
+
+    lc_run(p);
+    TEST_ASSERT(p->state == SLEEPING);
+
+    TEST_ASSERT(kill(p->pid) == 0);
+    TEST_ASSERT(p->killed == 1);
+    TEST_ASSERT(p->state == RUNNABLE);
+
+    // it continues right after sleep()
+    lc_run(p);
+    TEST_ASSERT(lc_step[lc_slot(p)] == 2);
+
+    lc_release(p);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+static void test_sys_kill(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *caller = lc_spawn(boot[1], lc_body_count, 0);
+    struct process *target = lc_spawn(boot[1], lc_body_count, 0);
+
+    TEST_ASSERT(lc_syscall(caller, SYS_kill, target->pid) == 0);
+    TEST_ASSERT(target->killed == 1);
+    TEST_ASSERT(caller->killed == 0);
+
+    TEST_ASSERT(lc_syscall(caller, SYS_kill, 1) == -1);
+    TEST_ASSERT(lc_syscall(caller, SYS_kill, 12345) == -1);
+
+    // a process can kill itself
+    TEST_ASSERT(lc_syscall(caller, SYS_kill, caller->pid) == 0);
+    TEST_ASSERT(caller->killed == 1);
+
+    lc_release(target);
+    lc_release(caller);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A process that kills itself exits instead of returning to user mode; the same
+// trap returns normally for a process that isn't killed.
+static void test_killed_exits_on_syscall(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *victim = lc_spawn(boot[1], lc_body_trap, 0);
+    struct process *survivor = lc_spawn(boot[1], lc_body_trap, 0);
+
+    lc_scause[lc_slot(victim)] = LC_SCAUSE_ECALL;
+    victim->trapframe->a7 = SYS_kill;
+    victim->trapframe->a0 = victim->pid;
+    lc_scause[lc_slot(survivor)] = LC_SCAUSE_ECALL;
+    survivor->trapframe->a7 = SYS_getpid;
+
+    lc_run(victim);
+    TEST_ASSERT(lc_step[lc_slot(victim)] == 1);
+    TEST_ASSERT(victim->state == ZOMBIE);
+
+    lc_run(survivor);
+    TEST_ASSERT(lc_step[lc_slot(survivor)] == 2);
+    TEST_ASSERT(survivor->state == RUNNABLE);
+    TEST_ASSERT((int) survivor->trapframe->a0 == survivor->pid);
+    TEST_ASSERT(survivor->trapframe->epc == USER_BASE + 4);     // past the ecall
+
+    lc_release(survivor);
+    lc_release(victim);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A process killed while preempted by the timer exits when it is next
+// scheduled, and its waiting parent reaps it.
+static void test_killed_exits_after_preempt(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *parent = lc_spawn(boot[1], lc_body_wait, 0);
+    struct process *child = lc_spawn(parent, lc_body_trap, 0);
+    int ps = lc_slot(parent), cs = lc_slot(child);
+    int child_pid = child->pid;
+    lc_scause[cs] = LC_SCAUSE_TIMER;
+
+    lc_run(parent);
+    TEST_ASSERT(parent->state == SLEEPING);
+
+    lc_run(child);
+    TEST_ASSERT(lc_step[cs] == 1);                 // switched out by the timer trap
+    TEST_ASSERT(child->state == RUNNABLE);
+
+    TEST_ASSERT(kill(child_pid) == 0);
+    TEST_ASSERT(parent->state == SLEEPING);        // not dead yet
+
+    lc_run(child);
+    TEST_ASSERT(lc_step[cs] == 1);                 // never got back to user mode
+    TEST_ASSERT(child->state == ZOMBIE);
+    TEST_ASSERT(parent->state == RUNNABLE);
+
+    lc_run(parent);
+    TEST_ASSERT(lc_step[ps] == 2);
+    TEST_ASSERT(lc_ret[ps] == child_pid);
+    TEST_ASSERT(child->state == UNUSED);
+    TEST_ASSERT(kill(child_pid) == -1);
+
+    // the next process to get this slot doesn't inherit the kill
+    struct process *reuse = lc_spawn(parent, lc_body_count, 0);
+    TEST_ASSERT(reuse == child);
+    TEST_ASSERT(reuse->killed == 0);
+
+    lc_release(reuse);
+    lc_release(parent);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
 }
 
 // --- exec ---------------------------------------------------------------------
@@ -1351,6 +1631,14 @@ static const struct selftest selftests[] = {
     {"wait_no_children", test_wait_no_children},
     {"wait_reaps_zombie", test_wait_reaps_zombie},
     {"wait_reaps_each_child_once", test_wait_reaps_each_child_once},
+    {"getpid", test_getpid},
+    {"sys_getpid", test_sys_getpid},
+    {"kill_marks_target", test_kill_marks_target},
+    {"kill_bad_pid", test_kill_bad_pid},
+    {"kill_wakes_sleeper", test_kill_wakes_sleeper},
+    {"sys_kill", test_sys_kill},
+    {"killed_exits_on_syscall", test_killed_exits_on_syscall},
+    {"killed_exits_after_preempt", test_killed_exits_after_preempt},
     {"exec_loads_cat", test_exec_loads_cat},
     {"exec_twice_no_leak", test_exec_twice_no_leak},
     {"exec_unknown_path", test_exec_unknown_path},
