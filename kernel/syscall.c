@@ -94,6 +94,11 @@ void handle_syscall(struct trap_frame *f) {
             f->a0 = getpid();
             break;
         }
+    case SYS_kill: {
+            // returns 0, or -1 if the pid doesn't exist or can't be killed
+            f->a0 = kill(f->a0);
+            break;
+        }
     default:
         PANIC("unexpected syscall number %x\n", f->a3);
         break;
