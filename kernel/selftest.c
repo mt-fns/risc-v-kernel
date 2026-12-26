@@ -1373,6 +1373,174 @@ static void test_killed_exits_after_preempt(void) {
     TEST_ASSERT(knumfree() == before);
 }
 
+// --- exit: reparenting ----------------------------------------------------------
+
+// Exiting hands every direct child to init, whatever state it's in, and
+// changes nothing else about it.
+static void test_exit_reparents_children(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    struct process *parent = lc_spawn(init_proc, lc_body_exit, 0);
+    struct process *ready = lc_spawn(parent, lc_body_count, 0);
+    struct process *asleep = lc_spawn(parent, lc_body_sleep, &lc_chan_a);
+    struct process *zombie = lc_spawn(parent, lc_body_exit, 0);
+    struct process *grandchild = lc_spawn(ready, lc_body_count, 0);
+    struct process *unrelated = lc_spawn(boot[0], lc_body_count, 0);
+    int ready_pid = ready->pid;
+
+    lc_run(asleep);
+    lc_run(zombie);
+    TEST_ASSERT(asleep->state == SLEEPING);
+    TEST_ASSERT(zombie->state == ZOMBIE);
+    TEST_ASSERT(zombie->parent == parent);         // its parent hasn't exited yet
+
+    lc_run(parent);
+    TEST_ASSERT(parent->state == ZOMBIE);
+    TEST_ASSERT(parent->parent == init_proc);
+
+    TEST_ASSERT(ready->parent == init_proc);
+    TEST_ASSERT(asleep->parent == init_proc);
+    TEST_ASSERT(zombie->parent == init_proc);
+
+    TEST_ASSERT(ready->state == RUNNABLE && ready->pid == ready_pid);
+    TEST_ASSERT(asleep->state == SLEEPING && asleep->chan == &lc_chan_a);
+    TEST_ASSERT(zombie->state == ZOMBIE);
+
+    // only direct children move
+    TEST_ASSERT(grandchild->parent == ready);
+    TEST_ASSERT(unrelated->parent == boot[0]);
+
+    lc_release(unrelated);
+    lc_release(grandchild);
+    lc_release(zombie);
+    lc_release(asleep);
+    lc_release(ready);
+    lc_release(parent);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// A zombie whose parent exits without reaping it is reaped by init. The parent
+// isn't init's child here, so only reparenting can wake init.
+static void test_init_reaps_orphaned_zombie(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    lc_set_body(init_proc, lc_body_wait);
+    int is = lc_slot(init_proc);
+    struct process *grandparent = lc_spawn(init_proc, lc_body_count, 0);
+    struct process *parent = lc_spawn(grandparent, lc_body_exit, 0);
+    struct process *child = lc_spawn(parent, lc_body_exit, 0);
+    int child_pid = child->pid;
+
+    lc_run(init_proc);
+    TEST_ASSERT(init_proc->state == SLEEPING);
+
+    lc_run(child);
+    TEST_ASSERT(child->state == ZOMBIE);
+    TEST_ASSERT(init_proc->state == SLEEPING);     // not init's child yet
+
+    lc_run(parent);
+    TEST_ASSERT(init_proc->state == RUNNABLE);
+
+    lc_run(init_proc);
+    TEST_ASSERT(lc_step[is] == 2);
+    TEST_ASSERT(lc_ret[is] == child_pid);
+    TEST_ASSERT(child->state == UNUSED);
+    TEST_ASSERT(parent->state == ZOMBIE);          // left for its own parent
+
+    lc_release(parent);
+    lc_release(grandparent);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// An orphan that is still running wakes and is reaped by init when it exits.
+static void test_init_reaps_orphan_after_exit(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    lc_set_body(init_proc, lc_body_wait3);
+    struct process *parent = lc_spawn(init_proc, lc_body_exit, 0);
+    struct process *child = lc_spawn(parent, lc_body_exit, 0);
+    int is = lc_slot(init_proc);
+    int parent_pid = parent->pid;
+    int child_pid = child->pid;
+
+    lc_run(init_proc);
+    TEST_ASSERT(init_proc->state == SLEEPING);
+
+    // init reaps the parent, then waits for the child it inherited
+    lc_run(parent);
+    lc_run(init_proc);
+    TEST_ASSERT(lc_step[is] == 1);
+    TEST_ASSERT(lc_rets[0] == parent_pid);
+    TEST_ASSERT(parent->state == UNUSED);
+    TEST_ASSERT(init_proc->state == SLEEPING);
+
+    lc_run(child);
+    TEST_ASSERT(child->state == ZOMBIE);
+    TEST_ASSERT(init_proc->state == RUNNABLE);
+
+    lc_run(init_proc);
+    TEST_ASSERT(lc_step[is] == 2);
+    TEST_ASSERT(lc_rets[1] == child_pid);
+    TEST_ASSERT(lc_rets[2] == -1);                 // nothing left
+    TEST_ASSERT(child->state == UNUSED);
+
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
+// Inheriting a child that is still running doesn't make init's wait() return,
+// and the exiting process still goes to its own waiting parent.
+static void test_reparent_running_child(void) {
+    uint64_t before = knumfree();
+
+    struct process *boot[2];
+    lc_reserve_boot(boot);
+    lc_set_body(init_proc, lc_body_wait);
+    struct process *grandparent = lc_spawn(init_proc, lc_body_wait, 0);
+    struct process *parent = lc_spawn(grandparent, lc_body_exit, 0);
+    struct process *child = lc_spawn(parent, lc_body_count, 0);
+    int is = lc_slot(init_proc), gs = lc_slot(grandparent);
+    int parent_pid = parent->pid;
+
+    lc_run(init_proc);
+    lc_run(grandparent);
+    TEST_ASSERT(init_proc->state == SLEEPING);
+    TEST_ASSERT(grandparent->state == SLEEPING);
+
+    lc_run(parent);
+    TEST_ASSERT(child->parent == init_proc);
+    TEST_ASSERT(parent->parent == grandparent);
+
+    // init may be woken to look, but has nothing to reap
+    lc_run(init_proc);
+    TEST_ASSERT(lc_step[is] == 1);
+    TEST_ASSERT(init_proc->state == SLEEPING);
+
+    TEST_ASSERT(grandparent->state == RUNNABLE);
+    lc_run(grandparent);
+    TEST_ASSERT(lc_step[gs] == 2);
+    TEST_ASSERT(lc_ret[gs] == parent_pid);
+    TEST_ASSERT(parent->state == UNUSED);
+
+    // the orphan carries on running
+    lc_run(child);
+    TEST_ASSERT(lc_step[lc_slot(child)] == 1);
+    TEST_ASSERT(child->state == RUNNABLE);
+
+    lc_release(child);
+    lc_release(grandparent);
+    lc_release_boot(boot);
+    TEST_ASSERT(knumfree() == before);
+}
+
 // --- exec ---------------------------------------------------------------------
 
 static uint8_t lc_image[PAGE_SIZE + 77];
@@ -1645,6 +1813,10 @@ static const struct selftest selftests[] = {
     {"sys_kill", test_sys_kill},
     {"killed_exits_on_syscall", test_killed_exits_on_syscall},
     {"killed_exits_after_preempt", test_killed_exits_after_preempt},
+    {"exit_reparents_children", test_exit_reparents_children},
+    {"init_reaps_orphaned_zombie", test_init_reaps_orphaned_zombie},
+    {"init_reaps_orphan_after_exit", test_init_reaps_orphan_after_exit},
+    {"reparent_running_child", test_reparent_running_child},
     {"exec_loads_cat", test_exec_loads_cat},
     {"exec_twice_no_leak", test_exec_twice_no_leak},
     {"exec_unknown_path", test_exec_unknown_path},

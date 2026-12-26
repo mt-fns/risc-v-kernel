@@ -288,6 +288,17 @@ void sleep() {
     }
 }
 
+
+// Reparent p's children to the init proc
+void reparent(struct process *p) {
+    for (int i = 0; i < PROCS_MAX; i++) {
+        if (processes[i].state != UNUSED && processes[i].parent == p) {
+            processes[i].parent = init_proc;
+            wakeup(init_proc);
+        }
+    }
+}   
+
 void wakeup(void *chan) {
     if (chan == 0) {
         return;
@@ -342,10 +353,10 @@ void exit() {
         PANIC("exit from idle or init");
     }
 
+    reparent(running_process);
+
     running_process->state = ZOMBIE;
 
-    // TODO: when we have an init process check that we're not exiting from it 
-    // and reparent any children of the exitting process to the init process
     // TODO: add and set exit status of the process
     printf("WAKING UP PARENT: %d\n", running_process->parent->pid);
     wakeup(running_process->parent);
